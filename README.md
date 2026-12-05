@@ -107,13 +107,7 @@ flutter test                                                           # 运行�
 
 **安装到 iPhone**：先在 `app/` 下运行 `cp Signing.example.xcconfig Signing.xcconfig`，填入自己的 Apple 开发者 team ID、bundle ID 和 iPhone 的设备 ID（这个文件不进 git）。之后连接手机运行 `./scripts/resign-install.sh`。脚本会构建、签名，并覆盖安装，保留原有数据。不要用 `flutter install`，它会先卸载应用、清掉数据。签名到期前，再运行一次脚本即可续期。
 
-**运行 Mac 端**：
-
-```bash
-cd app
-flutter build macos --debug
-open build/macos/Build/Products/Debug/live_a_long_life.app
-```
+**运行 Mac 端**：运行 `./scripts/mac-build.sh`，构建 release 版并启动。脚本只构建本机的 arm64，因为新版 Xcode 下 `flutter build macos --release` 打通用包时，架构校验会失败。
 
 首次使用时，在 Mac 的"设置 → 手机连接"里显示二维码，用手机的"设置 → 连接电脑"扫码配对。
 
