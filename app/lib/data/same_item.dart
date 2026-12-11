@@ -160,6 +160,24 @@ class SameItem {
     return stripped.isEmpty ? '其他' : stripped;
   }
 
+  /// 分组顺序：体检报告的常见顺序在前，其余按名字，"其他"最后。
+  static const _groupOrder = [
+    '一般检查', '血常规', '尿常规', '便常规', '生化', '肝功能', '肾功能', //
+    '血脂', '血糖', '电解质', '心肌酶', '甲状腺功能', '肿瘤标志物',
+    '凝血功能', '炎症与风湿', '传染病筛查', '血型', '过敏原检测',
+  ];
+
+  static int compareTrendGroups(String a, String b) {
+    int rank(String g) {
+      final i = _groupOrder.indexOf(g);
+      if (i >= 0) return i;
+      return g == '其他' ? 1 << 20 : _groupOrder.length;
+    }
+
+    final r = rank(a).compareTo(rank(b));
+    return r != 0 ? r : a.compareTo(b);
+  }
+
   /// 指标趋势里一个项目归哪一组（D-42）：先按项目认（血压、过敏原、乙肝
   /// 这些不管报告怎么标大项、标没标，都归同一组），再按大项，没有大项的
   /// 尿、便项目按键前的标本归组，都认不出的归"其他"。

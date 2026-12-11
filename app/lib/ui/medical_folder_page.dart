@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import '../app_services.dart';
 import '../data/db/app_database.dart';
 import '../data/ids.dart';
+import '../data/record_summary.dart';
 import '../data/repositories/attachment_repository.dart';
 import '../data/repositories/medical_document_repository.dart';
 import '../data/time_value.dart';
@@ -15,15 +16,7 @@ import '../services/medical_duplicate.dart';
 import 'adaptive.dart';
 import 'medical_document_page.dart';
 
-const medicalDocTypeLabels = {
-  MedicalDocType.labReport: '检验报告',
-  MedicalDocType.imagingReport: '影像报告',
-  MedicalDocType.visitRecord: '门诊病历',
-  MedicalDocType.prescription: '处方',
-  MedicalDocType.dischargeSummary: '出院小结',
-  MedicalDocType.physicalExam: '体检报告',
-  MedicalDocType.other: '医疗文件',
-};
+export '../data/record_summary.dart' show medicalDocTypeLabels;
 
 /// 病例夹 / 体检两个入口，一套实现（D-27）：doc_type 过滤的医疗文件
 /// 列表，可添加（仍写入消息流）、查看、进详情提取与核对。

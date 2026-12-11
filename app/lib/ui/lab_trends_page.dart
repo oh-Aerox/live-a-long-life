@@ -34,24 +34,6 @@ class _LabTrendsPageState extends State<LabTrendsPage> {
   int _pending = 0;
   String _query = '';
 
-  /// 分组顺序：体检报告的常见顺序在前，其余按名字，"其他"最后。
-  static const _groupOrder = [
-    '一般检查', '血常规', '尿常规', '便常规', '生化', '肝功能', '肾功能', //
-    '血脂', '血糖', '电解质', '心肌酶', '甲状腺功能', '肿瘤标志物',
-    '凝血功能', '炎症与风湿', '传染病筛查', '血型', '过敏原检测',
-  ];
-
-  static int _compareGroups(String a, String b) {
-    int rank(String g) {
-      final i = _groupOrder.indexOf(g);
-      if (i >= 0) return i;
-      return g == '其他' ? 1 << 20 : _groupOrder.length;
-    }
-
-    final r = rank(a).compareTo(rank(b));
-    return r != 0 ? r : a.compareTo(b);
-  }
-
   /// 趋势页的项目名：标准名（D-49）。尿、便项目的键本来就带"尿""便"。
   static String _titleOf(LabResult r) => r.itemKey;
 
@@ -110,7 +92,7 @@ class _LabTrendsPageState extends State<LabTrendsPage> {
       (groups[_groupOf(r)] ??= []).add(r);
     }
     return groups.entries.toList()
-      ..sort((a, b) => _compareGroups(a.key, b.key));
+      ..sort((a, b) => SameItem.compareTrendGroups(a.key, b.key));
   }
 
   @override

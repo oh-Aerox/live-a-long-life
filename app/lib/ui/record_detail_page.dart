@@ -8,7 +8,6 @@ import '../data/field_meta.dart';
 import '../data/time_value.dart';
 import '../services/medical_space_service.dart' show MedicalFile;
 import 'adaptive.dart';
-import 'medical_folder_page.dart' show medicalDocTypeLabels;
 import 'record_ui.dart';
 import 'source_viewer_page.dart';
 

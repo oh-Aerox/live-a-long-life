@@ -426,6 +426,7 @@
 | `cloud_backup_vault_id` / `cloud_backup_encrypted` | 无 | 备份文件夹的 ID 与是否加密；密钥存钥匙串 `cloud_backup_key_<ID>` |
 | `cloud_backup_auto` | `false` | 是否自动备份，开启 iCloud 备份时设为 `true` |
 | `cloud_backup_last` / `cloud_backup_error` | 无 | 上次成功（时间、备份名、内容指纹、消息数、文件数、缺件数）与上次失败（时间、原因） |
+| `markdown_export_dir` | 无 | 电脑端：上次选的 Markdown 导出目录，下次选择时默认停在这里（D-52） |
 
 `device_id`、`data_generation`、`change_log_backfilled` 和 `cloud_backup_` 开头的键属于这台设备，不随导出、不进 iCloud 备份。
 

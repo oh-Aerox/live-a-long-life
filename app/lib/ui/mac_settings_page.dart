@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart' show FilePicker;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -9,6 +10,7 @@ import '../app_services.dart';
 import '../data/db/app_database.dart';
 import '../data/repositories/peer_repository.dart';
 import '../services/backup_service.dart';
+import '../services/markdown_export_service.dart';
 import '../services/sync/secure_channel.dart';
 import '../services/sync/sync_server.dart';
 import 'desktop_text.dart';
@@ -17,8 +19,9 @@ import 'model_calls_page.dart';
 import 'model_config_page.dart';
 
 /// Mac 端设置（2026-09-29 联调）：按 Mac 实际有的功能取舍，不照搬手机——
-/// 模型（周报与咨询用）、手机连接与配对、备份位置与密码、运行日志、关于。
-/// 回顾提醒、健康数据、个人资料、医疗文件空间、导出都是手机的事（D-12）。
+/// 模型（周报与咨询用）、手机连接与配对、备份位置与密码、导出为 Markdown
+/// （D-52）、运行日志、关于。回顾提醒、健康数据、个人资料、医疗文件空间、
+/// 供恢复用的数据导出都是手机的事（D-12）。
 class MacSettingsPage extends StatefulWidget {
   const MacSettingsPage({
     super.key,
@@ -201,6 +204,108 @@ class _MacSettingsPageState extends State<MacSettingsPage> {
     messenger.showSnackBar(const SnackBar(content: Text('备份密码已更换，下次备份起生效')));
   }
 
+  /// 打开文件夹：Windows 用资源管理器，Mac 用访达。
+  Future<void> _openFolder(Directory dir) async {
+    await dir.create(recursive: true);
+    await Process.run(Platform.isWindows ? 'explorer' : 'open', [dir.path]);
+  }
+
+  /// 上次选的 Markdown 导出目录（设置键，只在这台电脑上）。
+  static const _exportDirKey = 'markdown_export_dir';
+
+  /// 导出为 Markdown（D-52）：每次弹窗选目录，默认停在上次选的位置。
+  /// 选到上次导出过的目录就更新（只补新原件、重写有变化的文档、清理
+  /// 不再有的），选到空目录就全新导出。
+  Future<void> _exportMarkdown() async {
+    final s = widget.services;
+    final last = await s.settings.get(_exportDirKey);
+    String? initial = last is String && await Directory(last).exists()
+        ? last
+        : null;
+    if (initial == null) {
+      final root = await MarkdownExportService.exportRoot();
+      await root.create(recursive: true);
+      initial = root.path;
+    }
+    final picked = await FilePicker.getDirectoryPath(
+      dialogTitle: '选择导出到哪个文件夹',
+      initialDirectory: initial,
+    );
+    if (picked == null || !mounted) return;
+    await s.settings.set(_exportDirKey, picked);
+    final target = await MarkdownExportService.resolveTarget(Directory(picked));
+    if (!mounted) return;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const AlertDialog(
+        content: Row(
+          children: [
+            SizedBox.square(
+              dimension: 20,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            SizedBox(width: 16),
+            Text('正在导出…'),
+          ],
+        ),
+      ),
+    );
+    MarkdownExportResult? result;
+    Object? error;
+    try {
+      result = await MarkdownExportService(
+        s.db,
+        filesDir: s.filesDir,
+      ).export(target);
+    } catch (e) {
+      error = e;
+    }
+    if (!mounted) return;
+    Navigator.pop(context);
+    if (result == null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('导出失败：$error')));
+      return;
+    }
+    final r = result;
+    final summary = r.updated
+        ? '已更新上次的导出：${r.documentCount} 个 Markdown 文件中 '
+              '${r.changedDocuments} 个有变化；原件共 ${r.fileCount} 个，'
+              '新复制 ${r.copiedFiles} 个'
+              '${r.removedFiles == 0 ? '' : '；清理了 ${r.removedFiles} 个不再有的文件'}。'
+        : '写出 ${r.documentCount} 个 Markdown 文件，复制了 ${r.fileCount} 个原件。';
+    final sub = target.path == picked
+        ? ''
+        : '\n\n选的文件夹里已有别的文件，导出放在了里面新建的'
+              '"${target.path.split(Platform.pathSeparator).last}"文件夹。';
+    final missing = r.missingFiles == 0
+        ? ''
+        : '\n\n有 ${r.missingFiles} 个原件不在这台电脑上，文档里已注明。';
+    final open = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('导出完成'),
+        content: Text(
+          '$summary\n\n位置：${target.path}$sub'
+          '\n\n导出的文件没有加密，请保存在安全的位置。$missing',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('关闭'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('打开文件夹'),
+          ),
+        ],
+      ),
+    );
+    if (open == true) await _openFolder(target);
+  }
+
   Widget _section(String title) => Padding(
     padding: const EdgeInsets.fromLTRB(16, 20, 16, 4),
     child: Text(
@@ -304,29 +409,28 @@ class _MacSettingsPageState extends State<MacSettingsPage> {
               enabled: server != null,
               onTap: _startPairing,
             ),
-          _section('备份'),
+          _section('备份与导出'),
           ListTile(
             leading: const Icon(Icons.folder_outlined),
             title: const Text('备份位置'),
             subtitle: Text(_backupDir?.path ?? ''),
             trailing: const Icon(Icons.open_in_new, size: 18),
-            onTap: _backupDir == null
-                ? null
-                : () async {
-                    final dir = _backupDir!;
-                    await dir.create(recursive: true);
-                    // Windows 用资源管理器打开，Mac 用访达。
-                    await Process.run(
-                      Platform.isWindows ? 'explorer' : 'open',
-                      [dir.path],
-                    );
-                  },
+            onTap: _backupDir == null ? null : () => _openFolder(_backupDir!),
           ),
           ListTile(
             leading: const Icon(Icons.key_outlined),
             title: const Text('更换备份密码'),
             subtitle: Text(desktopText('密码存在电脑端的钥匙串里；忘记密码备份无法解开')),
             onTap: _changeBackupPassphrase,
+          ),
+          ListTile(
+            leading: const Icon(Icons.description_outlined),
+            title: const Text('导出为 Markdown'),
+            subtitle: const Text(
+              '日常记录、病例夹与体检、身体状况、检验指标、健康数据和周报'
+              '按类别分文件，原件一起导出；再次导出到同一文件夹只更新变化的部分',
+            ),
+            onTap: _exportMarkdown,
           ),
           _section('其他'),
           ListTile(
@@ -343,7 +447,8 @@ class _MacSettingsPageState extends State<MacSettingsPage> {
           const Padding(
             padding: EdgeInsets.fromLTRB(16, 8, 16, 24),
             child: Text(
-              '回顾提醒、健康数据、个人资料、医疗文件空间和导出都在手机上设置。',
+              '回顾提醒、健康数据、个人资料和医疗文件空间都在手机上设置；'
+              '用于恢复数据的导出也在手机上。',
               style: TextStyle(fontSize: 12, color: Colors.grey),
             ),
           ),
