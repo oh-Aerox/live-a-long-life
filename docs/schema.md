@@ -183,7 +183,7 @@
 | `agg_tz` | 聚合时使用的 IANA 时区，即当时设备的时区（D-11） |
 | `interval_start_utc` / `interval_end_utc` | 这一天在 `agg_tz` 下对应的起止 UTC 时刻 |
 | `metric` | `steps` 步数 / `active_energy_kcal` 活动能量（千卡）/ `exercise_minutes` 锻炼分钟 / `stand_minutes` 站立分钟（不是圆环的站立小时数）/ `distance_walking_running_m` 步行跑步距离（米）/ `basal_energy_kcal` 静息能量（千卡）/ `resting_heart_rate` 静息心率（次/分）。读整表时只取认识的值，更新版本同步来的新指标跳过（D-53） |
-| `value` | 数值。步数、活动能量、距离、静息能量、静息心率来自 HealthKit 统计查询（已由系统处理多来源去重）；锻炼分钟、站立分钟取合计最大的一个来源（D-53） |
+| `value` | 数值。步数、活动能量、距离、静息能量来自 HealthKit 统计查询（已由系统处理多来源去重）；锻炼分钟、站立分钟取合计最大的一个来源；静息心率取样本最多的来源的平均值（D-53） |
 | `fetched_at` | 读取时间。同一天重复读取时覆盖本行，因为这是设备数据，不是用户数据 |
 
 **"没有这一行"表示"暂未读取到"，不表示数值为 0**（D-11）。

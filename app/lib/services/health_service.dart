@@ -166,12 +166,13 @@ class HealthKitPort implements HealthPort {
     HealthDataType.HEART_RATE,
   ];
 
-  /// iOS 上用统计查询按天读的指标（插件的区间查询支持这些类型）。
+  /// iOS 上用统计查询按天读的指标。只能放累计量：插件对离散量（如静息
+  /// 心率）选的统计方式不对，HealthKit 直接抛 NSException，Dart 接不住，
+  /// 应用当场闪退（2026-12-13 真机）。
   static const _statTypes = {
     HealthMetric.activeEnergyKcal: HealthDataType.ACTIVE_ENERGY_BURNED,
     HealthMetric.distanceWalkingRunningM: HealthDataType.DISTANCE_WALKING_RUNNING,
     HealthMetric.basalEnergyKcal: HealthDataType.BASAL_ENERGY_BURNED,
-    HealthMetric.restingHeartRate: HealthDataType.RESTING_HEART_RATE,
   };
 
   /// 插件的区间查询不支持锻炼时间和站立时间，读原始样本按来源求和。
@@ -273,8 +274,8 @@ class HealthKitPort implements HealthPort {
         _ => false,
       };
 
-  /// iOS：活动能量、步行跑步距离、静息能量、静息心率用统计查询
-  /// （HKStatisticsCollectionQuery，累计量求和、离散量取平均），整天作为
+  /// iOS：活动能量、步行跑步距离、静息能量用统计查询
+  /// （HKStatisticsCollectionQuery 求和），静息心率读原始样本取平均，整天作为
   /// 一个分桶，由系统按"健康"App 的来源优先级去重，与"健康"App 显示的值
   /// 同一口径（D-11）。不能自己按来源名挑一个来源求和：手表改过名字、或
   /// 一天里多个来源各记一段时，会丢掉大部分能量。锻炼分钟、站立时间插件
@@ -338,6 +339,20 @@ class HealthKitPort implements HealthPort {
         total /= 60;
       }
       if (total != null) out[metric] = total;
+    }
+    // 静息心率是离散量，读原始样本取平均（一天通常只有一个值）。
+    if (metrics.contains(HealthMetric.restingHeartRate)) {
+      final points = await _health.getHealthDataFromTypes(
+        types: const [HealthDataType.RESTING_HEART_RATE],
+        startTime: dayStart,
+        endTime: dayEnd,
+      );
+      final hr = workoutHeartRate([
+        for (final dp in points)
+          if (dp.value case final NumericHealthValue v)
+            SourcedValue(dp.sourceId, v.numericValue.toDouble()),
+      ]);
+      if (hr != null) out[HealthMetric.restingHeartRate] = hr.avg;
     }
     return out;
   }

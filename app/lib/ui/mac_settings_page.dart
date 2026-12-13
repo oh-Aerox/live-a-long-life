@@ -214,8 +214,8 @@ class _MacSettingsPageState extends State<MacSettingsPage> {
   static const _exportDirKey = 'markdown_export_dir';
 
   /// 导出为 Markdown（D-52）：每次弹窗选目录，默认停在上次选的位置。
-  /// 选到上次导出过的目录就更新（只补新原件、重写有变化的文档、清理
-  /// 不再有的），选到空目录就全新导出。
+  /// 选到上次导出过的目录就更新（重写有变化的文档、清理不再有的），
+  /// 选到空目录就全新导出。原件不导出。
   Future<void> _exportMarkdown() async {
     final s = widget.services;
     final last = await s.settings.get(_exportDirKey);
@@ -254,10 +254,7 @@ class _MacSettingsPageState extends State<MacSettingsPage> {
     MarkdownExportResult? result;
     Object? error;
     try {
-      result = await MarkdownExportService(
-        s.db,
-        filesDir: s.filesDir,
-      ).export(target);
+      result = await MarkdownExportService(s.db).export(target);
     } catch (e) {
       error = e;
     }
@@ -272,24 +269,20 @@ class _MacSettingsPageState extends State<MacSettingsPage> {
     final r = result;
     final summary = r.updated
         ? '已更新上次的导出：${r.documentCount} 个 Markdown 文件中 '
-              '${r.changedDocuments} 个有变化；原件共 ${r.fileCount} 个，'
-              '新复制 ${r.copiedFiles} 个'
+              '${r.changedDocuments} 个有变化'
               '${r.removedFiles == 0 ? '' : '；清理了 ${r.removedFiles} 个不再有的文件'}。'
-        : '写出 ${r.documentCount} 个 Markdown 文件，复制了 ${r.fileCount} 个原件。';
+        : '写出 ${r.documentCount} 个 Markdown 文件。';
     final sub = target.path == picked
         ? ''
         : '\n\n选的文件夹里已有别的文件，导出放在了里面新建的'
               '"${target.path.split(Platform.pathSeparator).last}"文件夹。';
-    final missing = r.missingFiles == 0
-        ? ''
-        : '\n\n有 ${r.missingFiles} 个原件不在这台电脑上，文档里已注明。';
     final open = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('导出完成'),
         content: Text(
           '$summary\n\n位置：${target.path}$sub'
-          '\n\n导出的文件没有加密，请保存在安全的位置。$missing',
+          '\n\n导出的文件没有加密，请保存在安全的位置。',
         ),
         actions: [
           TextButton(
@@ -428,7 +421,7 @@ class _MacSettingsPageState extends State<MacSettingsPage> {
             title: const Text('导出为 Markdown'),
             subtitle: const Text(
               '日常记录、病例夹与体检、身体状况、检验指标、健康数据和周报'
-              '按类别分文件，原件一起导出；再次导出到同一文件夹只更新变化的部分',
+              '按类别分文件，不含照片和病历原件；再次导出到同一文件夹只更新变化的部分',
             ),
             onTap: _exportMarkdown,
           ),

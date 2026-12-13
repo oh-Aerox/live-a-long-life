@@ -66,16 +66,14 @@ void main() {
     return r.attachment.id;
   }
 
-  Future<MarkdownExportResult> run() => MarkdownExportService(
-    env.db,
-    filesDir: filesDir,
-  ).export(Directory(p.join(tmp.path, 'out')));
+  Future<MarkdownExportResult> run() =>
+      MarkdownExportService(env.db).export(Directory(p.join(tmp.path, 'out')));
 
   String read(String rel) =>
       File(p.join(tmp.path, 'out', rel)).readAsStringSync();
   bool exists(String rel) => File(p.join(tmp.path, 'out', rel)).existsSync();
 
-  test('日常记录按类型分文件，按日期新→旧、同一天按时间，饮食照片复制并链接', () async {
+  test('日常记录按类型分文件，按日期新→旧、同一天按时间，饮食照片只注明张数', () async {
     final photo = await importImage('lunch.jpg');
     await records.create(
       recordType: RecordType.meal,
@@ -138,16 +136,16 @@ void main() {
     expect(meal, isNot(contains('内容：豆浆、油条')));
     expect(meal, contains('备注：汤没喝完'));
     expect(meal, contains('晚餐：明确没吃'));
-    expect(meal, contains('](../附件/饮食%202026-11-30%201.jpg)'));
-    expect(exists('附件/饮食 2026-11-30 1.jpg'), isTrue);
+    // 照片不导出，只注明张数。
+    expect(meal, contains('照片：1 张（在应用里查看）'));
+    expect(Directory(p.join(tmp.path, 'out', '附件')).existsSync(), isFalse);
     // 已删除的不导出，没有记录的类型不建文件。
     expect(exists('日常记录/心情.md'), isFalse);
     expect(read('索引.md'), contains('[饮食](日常记录/饮食.md)（3 条）'));
-    expect(result.fileCount, 1);
-    expect(result.missingFiles, 0);
+    expect(result.documentCount, greaterThan(0));
   });
 
-  test('医疗文件一份一个文件，分病例夹与体检，标核对状态和异常，原件不在本机时注明', () async {
+  test('医疗文件一份一个文件，分病例夹与体检，标核对状态和异常，原件只注明个数', () async {
     final page = await importImage('report.jpg');
     final doc = await documents.create(
       pages: [MedicalPageRef(attachmentId: page, messageId: 'm', pageNo: 1)],
@@ -232,12 +230,12 @@ void main() {
     expect(md, contains('### 超声提示（已修改）'));
     expect(md, contains('脂肪肝  \n胆囊息肉'));
     expect(md, contains('| 阿莫西林 |  | 0.5g |  | 每日三次 |  |  | 未核对 |'));
-    expect(md, contains('![原件](../附件/2025-03-02%20某某医院%20体检中心%20体检报告.jpg)'));
-    expect(exists('附件/2025-03-02 某某医院 体检中心 体检报告.jpg'), isTrue);
+    expect(md, contains('- 原件：1 个，没有随导出，在应用里查看'));
+    expect(Directory(p.join(tmp.path, 'out', '附件')).existsSync(), isFalse);
 
     final visit = read('病例夹/2025-04-01 门诊病历.md');
     expect(visit, contains('还没有提取内容'));
-    expect(visit, contains('原件：原件不在电脑上'));
+    expect(visit, contains('原件请在应用里查看'));
     expect(read('体检/目录.md'), contains('(2025-03-02%20某某医院%20体检中心%20体检报告.md)'));
 
     final cond = read('身体状况.md');
@@ -254,8 +252,8 @@ void main() {
     final index = read('索引.md');
     expect(index, contains('[体检](体检/目录.md)（1 份）'));
     expect(index, contains('[病例夹](病例夹/目录.md)（1 份）'));
-    expect(index, contains('有 1 个原件不在这台电脑上'));
-    expect(result.missingFiles, 1);
+    expect(index, contains('原件没有随导出'));
+    expect(result.documentCount, greaterThan(0));
   });
 
   test('健康数据按天合并步数、睡眠、体能训练；周报同一周只留最新', () async {
@@ -437,7 +435,7 @@ void main() {
     expect(read('健康数据.md'), contains('| 2026-12-11 |  | 637 |'));
   });
 
-  test('再次导出到同一目录：只补新原件、内容没变的文档不重写、清理不再有的，用户的文件不碰', () async {
+  test('再次导出到同一目录：内容没变的文档不重写、清理不再有的（含旧版导出的原件），用户的文件不碰', () async {
     final photo = await importImage('a.jpg');
     Future<RecordRow> meal(String date, String desc, {List<String>? photos}) =>
         records.create(
@@ -461,38 +459,44 @@ void main() {
       producedBy: ProducedBy.userEdit(),
     );
 
+    // 旧版导出复制过原件：清单里带哈希的 附件/ 文件。
+    final out = Directory(p.join(tmp.path, 'out'))..createSync();
+    File(p.join(out.path, '附件', '饮食 2026-11-01 1.jpg'))
+      ..createSync(recursive: true)
+      ..writeAsStringSync('jpg');
+    File(
+      p.join(out.path, MarkdownExportService.manifestName),
+    ).writeAsStringSync(
+      jsonEncode({
+        'format_version': 1,
+        'files': {'附件/饮食 2026-11-01 1.jpg': 'abc'},
+      }),
+    );
+
     final first = await run();
-    expect(first.updated, isFalse);
-    expect(first.copiedFiles, 1);
+    expect(first.updated, isTrue);
+    expect(first.removedFiles, 1);
+    expect(Directory(p.join(out.path, '附件')).existsSync(), isFalse);
     expect(exists(MarkdownExportService.manifestName), isTrue);
     File(p.join(tmp.path, 'out', '我的笔记.md')).writeAsStringSync('自己写的');
-    final photoFile = File(
-      p.join(tmp.path, 'out', '附件', '饮食 2026-11-01 1.jpg'),
-    );
-    final photoTime = photoFile.lastModifiedSync();
     final healthless = File(p.join(tmp.path, 'out', '日常记录', '饮食.md'));
     final mealTime = healthless.lastModifiedSync();
 
-    // 心情删掉、新增一顿饭（新照片）。
+    // 心情删掉、新增一顿饭。
     await records.markDeleted(mood.id);
     await Future<void>.delayed(const Duration(milliseconds: 1100));
-    final photo2 = await importImage('b.jpg');
-    await meal('2026-11-02', '米饭', photos: [photo2]);
+    await meal('2026-11-02', '米饭');
 
     final second = await run();
     expect(second.updated, isTrue);
-    expect(second.fileCount, 2);
-    expect(second.copiedFiles, 1); // 只复制新照片
-    expect(photoFile.lastModifiedSync(), photoTime);
     expect(read('日常记录/饮食.md'), contains('米饭'));
     expect(healthless.lastModifiedSync(), isNot(mealTime));
     expect(exists('日常记录/心情.md'), isFalse);
     expect(second.removedFiles, 1);
     expect(read('我的笔记.md'), '自己写的');
 
-    // 什么都没变：不复制原件；最多索引重写（导出时间到分钟，跨分钟才变）。
+    // 什么都没变：最多索引重写（导出时间到分钟，跨分钟才变）。
     final third = await run();
-    expect(third.copiedFiles, 0);
     expect(third.removedFiles, 0);
     expect(third.changedDocuments, lessThanOrEqualTo(1));
   });
@@ -511,7 +515,7 @@ void main() {
     final sub = await MarkdownExportService.resolveTarget(docs);
     expect(sub.path, p.join(docs.path, '长命百岁导出'));
 
-    await MarkdownExportService(env.db, filesDir: filesDir).export(sub);
+    await MarkdownExportService(env.db).export(sub);
     // 再选同一个"文稿"，还是更新那个子文件夹；直接选子文件夹也一样。
     expect((await MarkdownExportService.resolveTarget(docs)).path, sub.path);
     expect((await MarkdownExportService.resolveTarget(sub)).path, sub.path);

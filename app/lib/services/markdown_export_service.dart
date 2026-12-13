@@ -25,10 +25,7 @@ class MarkdownExportResult {
     required this.updated,
     required this.documentCount,
     required this.changedDocuments,
-    required this.fileCount,
-    required this.copiedFiles,
     required this.removedFiles,
-    required this.missingFiles,
   });
 
   final Directory directory;
@@ -40,15 +37,8 @@ class MarkdownExportResult {
   final int documentCount;
   final int changedDocuments;
 
-  /// 导出里的原件总数，其中这次新复制的 [copiedFiles] 个（其余上次已复制过）。
-  final int fileCount;
-  final int copiedFiles;
-
   /// 上次导出过、这次不再有的文件（删掉的记录、改了名的文件），已清理。
   final int removedFiles;
-
-  /// 引用到但这台电脑上没有的原件数。
-  final int missingFiles;
 }
 
 /// 电脑端把数据导出成按类别分文件的 Markdown（D-52），给人看也方便交给
@@ -63,18 +53,16 @@ class MarkdownExportResult {
 /// - `健康数据.md`：设备的步数、活动能量、睡眠、体能训练，按天
 /// - `健身.md`：每日活动（锻炼、站立、距离、静息能量与心率）和体能训练详情
 /// - `周报/`：每份周报一个文件
-/// - `附件/`：引用到的原件，文档里用相对链接
 ///
-/// 再次导出到同一目录就是更新：文档按最新数据重写（内容没变的不动），
-/// 原件只复制新增或变化的；目录里的导出清单（[manifestName]）记着上次
+/// 照片和病历原件不导出，文档里只注明有几张、在应用里查看。
+///
+/// 再次导出到同一目录就是更新：文档按最新数据重写（内容没变的不动）；
+/// 目录里的导出清单（[manifestName]）记着上次
 /// 写了哪些文件，这次不再生成的删掉。清单之外的文件（用户自己放的）不碰。
 class MarkdownExportService {
-  MarkdownExportService(this._db, {required this.filesDir});
+  MarkdownExportService(this._db);
 
   final AppDatabase _db;
-
-  /// 本机附件目录（同 [ExportService.filesDir]）。
-  final Directory filesDir;
 
   /// 默认导出位置：文稿下的"长命百岁导出"（与备份目录并列）。
   static Future<Directory> exportRoot() async {
@@ -84,7 +72,7 @@ class MarkdownExportService {
     return Directory(p.join(documents, DataProfile.suffixed('长命百岁导出')));
   }
 
-  /// 导出清单的文件名（隐藏文件）：记录导出写了哪些文件，原件带哈希。
+  /// 导出清单的文件名（隐藏文件）：记录导出写了哪些文件。
   static const manifestName = '.长命百岁导出清单.json';
 
   /// 用户选的目录 [chosen] 实际导出到哪里：空目录或上次导出过的目录
@@ -116,36 +104,24 @@ class MarkdownExportService {
   ];
 
   late Directory _out;
-  final _attachments = <String, Attachment>{};
-  final _localFiles = <String, File>{};
-
-  /// 附件 ID → 导出后的相对路径（相对导出根目录）；同一原件只复制一次。
-  final _copied = <String, String>{};
   final _usedNames = <String>{};
-  final _missing = <String>{};
 
-  /// 上次导出清单里的文件（相对路径 → 原件哈希，文档为 null）。
+  /// 上次导出清单里的文件（相对路径 → 哈希；文档为 null，旧版导出的原件
+  /// 有哈希，这次不再写出，会被清理）。
   Map<String, String?> _previous = {};
 
   /// 这次导出写出的文件，同上。
   final _written = <String, String?>{};
   int _changedDocuments = 0;
-  int _copiedFiles = 0;
 
   /// 导出到 [target]（不存在会新建）。
   Future<MarkdownExportResult> export(Directory target) async {
     _out = target;
-    for (final c in [_attachments, _localFiles, _copied, _pendingCopies]) {
-      c.clear();
-    }
     _usedNames.clear();
-    _missing.clear();
     _written.clear();
     _changedDocuments = 0;
-    _copiedFiles = 0;
     await _out.create(recursive: true);
     _previous = await _readManifest();
-    await _loadAttachments();
 
     final rows = await _currentRecords();
     final byType = <RecordType, List<_Rec>>{};
@@ -204,9 +180,8 @@ class MarkdownExportService {
             '**已核对**、**已修改**是你在手机上确认或改过的，**未核对**是模型从'
             '原件里提取、还没确认的，可能有识别错误。',
         '- 日常记录是从你发的消息里整理出来的，描述尽量沿用原话。',
-        '- 原件在 `附件/` 文件夹里，文档里的链接都是相对路径，整个文件夹'
-            '一起移动不会失效。${_missing.isEmpty ? '' : '有 ${_missing.length} '
-                      '个原件不在这台电脑上，文档里注明了"原件不在电脑上"。'}',
+        '- 饮食照片和病历、检查单的原件没有随导出，文档里只注明有几张，'
+            '需要时在应用里查看。',
         '',
       ].join('\n'),
     );
@@ -225,10 +200,7 @@ class MarkdownExportService {
       updated: _previous.isNotEmpty,
       documentCount: _written.values.where((v) => v == null).length,
       changedDocuments: _changedDocuments,
-      fileCount: _copied.length,
-      copiedFiles: _copiedFiles,
       removedFiles: removed,
-      missingFiles: _missing.length,
     );
   }
 
@@ -270,22 +242,6 @@ class MarkdownExportService {
   }
 
   // ---- 读取 ----
-
-  Future<void> _loadAttachments() async {
-    for (final a in await _db.select(_db.attachments).get()) {
-      _attachments[a.id] = a;
-    }
-    final copies = await (_db.select(
-      _db.attachmentCopies,
-    )..where((t) => t.state.equals('present'))).get();
-    for (final c in copies) {
-      final stored = c.localPath;
-      if (stored == null) continue;
-      // local_path 存的是文件名（旧数据是绝对路径），按本机附件目录解析。
-      final f = File(p.join(filesDir.path, p.basename(stored)));
-      if (await f.exists()) _localFiles[c.attachmentId] = f;
-    }
-  }
 
   Future<List<_Rec>> _currentRecords() async {
     final query = _db.select(_db.records).join([
@@ -347,16 +303,10 @@ class MarkdownExportService {
       sub(fieldLabels[key] ?? key, data[key]);
     }
     if (type == RecordType.meal) {
-      final photos = [
-        for (final id in (data['photo_attachment_ids'] as List? ?? const []))
-          if (id is String) id,
-      ];
-      for (var i = 0; i < photos.length; i++) {
-        final label = photos.length == 1 ? '照片' : '照片 ${i + 1}';
-        lines.add(
-          '  - ${_attachmentLink(photos[i], label, from: '日常记录', name: '饮食 ${r.record.localDate ?? ''} ${i + 1}', embed: true)}',
-        );
-      }
+      final photos = (data['photo_attachment_ids'] as List? ?? const [])
+          .whereType<String>()
+          .length;
+      if (photos > 0) lines.add('  - 照片：$photos 张（在应用里查看）');
     }
     return lines;
   }
@@ -437,7 +387,7 @@ class MarkdownExportService {
     var records = 0, exams = 0;
     for (final d in sorted) {
       final path = docPath[d.id]!;
-      await _write(path, _documentFile(d, panelOf[d.id], path));
+      await _write(path, _documentFile(d, panelOf[d.id]));
       if (d.docType == MedicalDocType.physicalExam) {
         exams++;
       } else {
@@ -507,8 +457,7 @@ class MarkdownExportService {
     return out.join('\n');
   }
 
-  String _documentFile(MedicalDocument d, _Rec? panel, String path) {
-    final from = p.dirname(path);
+  String _documentFile(MedicalDocument d, _Rec? panel) {
     String? dateOf(String? raw) =>
         raw == null ? null : TimeValue.decode(raw).localDate;
     final out = <String>[
@@ -520,10 +469,11 @@ class MarkdownExportService {
       if (dateOf(d.examDate) case final v?) '- 检查日期：$v',
       if (dateOf(d.reportDate) case final v?) '- 报告日期：$v',
       '- 上传时间：${_dateTime(d.uploadedAt)}',
+      if (_pagesOf(d).length case final n when n > 0) '- 原件：$n 个，没有随导出，在应用里查看',
     ];
 
     if (panel == null) {
-      out.addAll(['', '这份文件还没有提取内容，请看下面的原件。']);
+      out.addAll(['', '这份文件还没有提取内容，原件请在应用里查看。']);
     } else {
       final data = panel.data;
       final meta = panel.meta;
@@ -592,17 +542,6 @@ class MarkdownExportService {
       }
     }
 
-    final pages = _pagesOf(d);
-    if (pages.isNotEmpty) {
-      out.addAll(['', '## 原件', '']);
-      final base = p.basenameWithoutExtension(path);
-      for (var i = 0; i < pages.length; i++) {
-        final label = pages.length == 1 ? '原件' : '第 ${i + 1} 页';
-        out.add(
-          '- ${_attachmentLink(pages[i], label, from: from, name: pages.length == 1 ? base : '$base 第${i + 1}页', embed: true)}',
-        );
-      }
-    }
     out.add('');
     return out.join('\n');
   }
@@ -972,53 +911,6 @@ class MarkdownExportService {
     return ['- [周报](${_link('周报/目录.md')})（${sorted.length} 份）'];
   }
 
-  // ---- 附件 ----
-
-  /// 原件的 Markdown：复制到 `附件/`，返回从 [from] 目录出发的链接。
-  /// 图片在 [embed] 时直接嵌进文档；不在本机的注明。
-  String _attachmentLink(
-    String attachmentId,
-    String label, {
-    required String from,
-    required String name,
-    bool embed = false,
-  }) {
-    final a = _attachments[attachmentId];
-    final local = _localFiles[attachmentId];
-    if (a == null || local == null) {
-      _missing.add(attachmentId);
-      return '$label：原件不在电脑上';
-    }
-    final rel = _copied[attachmentId] ??= _unique(
-      '附件/${_safeName(name)}',
-      _extOf(a),
-    );
-    _pendingCopies[rel] = (local, a.sha256);
-    final link = _link(p.relative(rel, from: from));
-    final image = a.mimeType.startsWith('image/') && a.mimeType != 'image/heic';
-    return embed && image
-        ? '$label\n\n  ![$label]($link)\n'
-        : '[$label]($link)';
-  }
-
-  final _pendingCopies = <String, (File, String)>{};
-
-  static String _extOf(Attachment a) {
-    final fromName = a.originalFilename == null
-        ? ''
-        : p.extension(a.originalFilename!);
-    if (fromName.isNotEmpty) return fromName.toLowerCase();
-    return switch (a.mimeType) {
-      'application/pdf' => '.pdf',
-      'image/jpeg' => '.jpg',
-      'image/png' => '.png',
-      'image/heic' => '.heic',
-      'image/webp' => '.webp',
-      'image/gif' => '.gif',
-      _ => '',
-    };
-  }
-
   // ---- 写文件与格式 ----
 
   Future<void> _write(String rel, String content) async {
@@ -1030,18 +922,6 @@ class MarkdownExportService {
       _changedDocuments++;
     }
     _written[rel] = null;
-    // 文档里引用到的原件随文档一起写出；上次已复制、哈希相同的跳过。
-    for (final MapEntry(key: path, value: (source, sha))
-        in _pendingCopies.entries) {
-      final target = File(p.join(_out.path, path));
-      if (_previous[path] != sha || !await target.exists()) {
-        await target.parent.create(recursive: true);
-        await source.copy(target.path);
-        _copiedFiles++;
-      }
-      _written[path] = sha;
-    }
-    _pendingCopies.clear();
   }
 
   /// 在导出里没用过的相对路径（重名加序号）。
