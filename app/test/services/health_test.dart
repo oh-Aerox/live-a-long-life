@@ -119,6 +119,22 @@ void main() {
     });
   });
 
+  group('安卓活动能量按来源取一个求和', () {
+    EnergyPoint p(double kcal, String source) =>
+        EnergyPoint(startMs: 0, endMs: 1, kcal: kcal, sourceName: source);
+
+    test('Watch 优先，iPhone 的重复计量不累加', () {
+      expect(
+          activeEnergyOfPreferredSource(
+              [p(200, 'Apple Watch'), p(120, 'Apple Watch'), p(300, 'iPhone')]),
+          320);
+    });
+
+    test('没有点时为 null（不是 0）', () {
+      expect(activeEnergyOfPreferredSource([]), isNull);
+    });
+  });
+
   group('HealthService 同步（假端口）', () {
     late TestEnv env;
     late HealthRepository repo;
@@ -150,21 +166,7 @@ void main() {
             sourceName: 'Apple Watch',
           ),
         ],
-        energy: [
-          EnergyPoint(
-            startMs: DateTime.now().millisecondsSinceEpoch - 3600000,
-            endMs: DateTime.now().millisecondsSinceEpoch,
-            kcal: 320,
-            sourceName: 'Apple Watch',
-          ),
-          // iPhone 的重复计量不应累加
-          EnergyPoint(
-            startMs: DateTime.now().millisecondsSinceEpoch - 3600000,
-            endMs: DateTime.now().millisecondsSinceEpoch,
-            kcal: 300,
-            sourceName: 'iPhone',
-          ),
-        ],
+        energy: 320,
         steps: 8000,
       );
       final service = serviceWith(port);
@@ -180,7 +182,7 @@ void main() {
       expect(steps!.value, 8000);
       final kcal =
           await repo.dailyValue(localDate, HealthMetric.activeEnergyKcal);
-      expect(kcal!.value, 320); // 只取 Watch 来源
+      expect(kcal!.value, 320);
 
       // dayData 汇总可读。
       final day = await service.dayData(localDate);
@@ -190,7 +192,7 @@ void main() {
 
     test('A-12：读不到任何数据时不建行，dayData 为空（暂未读取到 ≠ 0）', () async {
       final service =
-          serviceWith(_FakePort(samples: [], energy: [], steps: null));
+          serviceWith(_FakePort(samples: [], steps: null));
       expect(await service.syncNow(), 0);
       final today = DateTime.now();
       final localDate =
@@ -215,9 +217,7 @@ void main() {
             sourceName: 'Apple Watch',
           ),
         ],
-        energy: [
-          EnergyPoint(startMs: 0, endMs: 1, kcal: 100, sourceName: 'iPhone'),
-        ],
+        energy: 100,
         steps: 5000,
       );
       final service = serviceWith(port);
@@ -232,7 +232,7 @@ void main() {
     });
 
     test('autoSync：开关关着不读；开着先确认授权再同步', () async {
-      final port = _FakePort(samples: [], energy: [], steps: 100);
+      final port = _FakePort(samples: [], steps: 100);
       final service = serviceWith(port);
 
       await service.autoSync();
@@ -247,15 +247,46 @@ void main() {
 
     test('autoSync：读取失败不抛出，也不推进同步时间（下次重读）', () async {
       await settings.set('healthkit_sync_enabled', true);
-      final port = _FakePort(samples: [], energy: [], steps: 100)
+      final port = _FakePort(samples: [], steps: 100)
         ..fetchError = Exception('Authorization not determined');
       await serviceWith(port).autoSync();
       expect(await settings.get('health_last_sync_ms'), isNull);
     });
 
+    test('活动能量：升级后第一次同步从最早一天起重算旧值，之后只读增量窗口',
+        () async {
+      final old = DateTime.now().subtract(const Duration(days: 60));
+      final oldDate =
+          '${old.year}-${old.month.toString().padLeft(2, '0')}-${old.day.toString().padLeft(2, '0')}';
+      // 旧版本按来源名取单一来源求和写下的偏低值。
+      await repo.upsertDaily(
+        localDate: oldDate,
+        aggTz: 'Asia/Shanghai',
+        intervalStartUtcMs: 0,
+        intervalEndUtcMs: 1,
+        metric: HealthMetric.activeEnergyKcal,
+        value: 5,
+      );
+      final port = _FakePort(samples: [], energy: 450, steps: null);
+      final service = serviceWith(port);
+
+      await service.syncNow();
+      expect(
+          (await repo.dailyValue(oldDate, HealthMetric.activeEnergyKcal))!
+              .value,
+          450);
+      expect(port.energyDays.first, DateTime.parse(oldDate));
+      expect(await settings.get(HealthService.energyRecalcKey), isTrue);
+
+      port.energyDays.clear();
+      await service.syncNow();
+      // 第二次从上次同步往前 2 天读起，最多 3～4 天。
+      expect(port.energyDays.length, lessThanOrEqualTo(4));
+    });
+
     test('同步进行中再次调用共用同一次', () async {
       final service =
-          serviceWith(_FakePort(samples: [], energy: [], steps: 100));
+          serviceWith(_FakePort(samples: [], steps: 100));
       final a = service.syncNow();
       final b = service.syncNow();
       expect(identical(a, b), isTrue);
@@ -268,11 +299,16 @@ void main() {
 }
 
 class _FakePort implements HealthPort {
-  _FakePort({required this.samples, required this.energy, required this.steps});
+  _FakePort({required this.samples, this.energy, required this.steps});
 
   final List<HealthSampleInput> samples;
-  final List<EnergyPoint> energy;
+
+  /// 每天返回的活动能量（统计查询的结果）；null 表示读不到。
+  final double? energy;
   final int? steps;
+
+  /// 读过活动能量的日期（本地零点），用来核对读取范围。
+  final energyDays = <DateTime>[];
 
   int authChecks = 0;
   Object? fetchError;
@@ -286,7 +322,13 @@ class _FakePort implements HealthPort {
   @override
   Future<HealthFetchResult> fetch(DateTime start, DateTime end) async {
     if (fetchError != null) throw fetchError!;
-    return HealthFetchResult(samples: samples, energy: energy);
+    return HealthFetchResult(samples: samples);
+  }
+
+  @override
+  Future<double?> activeEnergy(DateTime start, DateTime end) async {
+    energyDays.add(start);
+    return energy;
   }
 
   @override

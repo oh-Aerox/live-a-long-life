@@ -31,7 +31,7 @@ class DeviceDayData {
       activeEnergyKcal == null;
 }
 
-/// 活动能量原始点（求和前先按来源去重）。
+/// 活动能量原始点（安卓按来源取一个再求和时用，见 [activeEnergyOfPreferredSource]）。
 class EnergyPoint {
   const EnergyPoint({
     required this.startMs,
@@ -47,10 +47,28 @@ class EnergyPoint {
 }
 
 class HealthFetchResult {
-  const HealthFetchResult({required this.samples, required this.energy});
+  const HealthFetchResult({required this.samples});
 
   final List<HealthSampleInput> samples;
-  final List<EnergyPoint> energy;
+}
+
+/// 安卓读到的活动能量原始点：按来源优先级（Watch > iPhone > 其他）只取一个
+/// 来源求和，避免多来源重复累加。没有点时为 null（D-11）。
+/// iOS 不用它，改用统计查询（见 [HealthKitPort.activeEnergy]）。
+double? activeEnergyOfPreferredSource(List<EnergyPoint> points) {
+  if (points.isEmpty) return null;
+  int rank(String s) => s.toLowerCase().contains('watch')
+      ? 0
+      : s.toLowerCase().contains('iphone')
+          ? 1
+          : 2;
+  final bestRank =
+      points.map((e) => rank(e.sourceName)).reduce((a, b) => a < b ? a : b);
+  var total = 0.0;
+  for (final e in points.where((e) => rank(e.sourceName) == bestRank)) {
+    total += e.kcal;
+  }
+  return total;
 }
 
 /// 对 health 插件的最小抽象，测试用假实现替换。
@@ -67,6 +85,9 @@ abstract class HealthPort {
   Future<void> ensureReadAuthorization();
   Future<HealthFetchResult> fetch(DateTime start, DateTime end);
   Future<int?> totalSteps(DateTime start, DateTime end);
+
+  /// [start, end) 内的活动能量合计（千卡）；读不到为 null，不是 0（D-11）。
+  Future<double?> activeEnergy(DateTime start, DateTime end);
 }
 
 /// health 插件：iOS 读 HealthKit，安卓读 Health Connect（plan-android AN-M5）。
@@ -152,35 +173,67 @@ class HealthKitPort implements HealthPort {
   Future<HealthFetchResult> fetch(DateTime start, DateTime end) async {
     await _ensureConfigured();
     final points = await _health.getHealthDataFromTypes(
-      types: _types.where((t) => t != HealthDataType.STEPS).toList(),
+      // 步数和活动能量按天另行读取（统计查询），不读原始样本。
+      types: _types
+          .where((t) =>
+              t != HealthDataType.STEPS &&
+              t != HealthDataType.ACTIVE_ENERGY_BURNED)
+          .toList(),
       startTime: start,
       endTime: end,
     );
     final samples = <HealthSampleInput>[];
-    final energy = <EnergyPoint>[];
     for (final dp in points) {
-      if (dp.type == HealthDataType.ACTIVE_ENERGY_BURNED) {
-        final v = dp.value;
-        if (v is NumericHealthValue) {
-          energy.add(EnergyPoint(
-            startMs: dp.dateFrom.millisecondsSinceEpoch,
-            endMs: dp.dateTo.millisecondsSinceEpoch,
-            kcal: v.numericValue.toDouble(),
-            sourceName: dp.sourceName,
-          ));
-        }
-        continue;
-      }
       final input = _toSampleInput(dp);
       if (input != null) samples.add(input);
     }
-    return HealthFetchResult(samples: samples, energy: energy);
+    return HealthFetchResult(samples: samples);
   }
 
   @override
   Future<int?> totalSteps(DateTime start, DateTime end) async {
     await _ensureConfigured();
     return _health.getTotalStepsInInterval(start, end);
+  }
+
+  /// iOS：HKStatisticsCollectionQuery + cumulativeSum，整个区间作为一个分桶，
+  /// 由系统按"健康"App 的数据来源优先级去重，与"健康"App 显示的值同一口径
+  /// （D-11）。不能自己按来源名挑一个来源求和：手表改过名字、或一天里多个
+  /// 来源各记一段时，会丢掉大部分能量（development.md §5 曾记录的 bug）。
+  /// 安卓：插件的区间查询未经真机验证，仍读原始点按来源取一个求和。
+  @override
+  Future<double?> activeEnergy(DateTime start, DateTime end) async {
+    await _ensureConfigured();
+    if (Platform.isAndroid) {
+      final points = await _health.getHealthDataFromTypes(
+        types: const [HealthDataType.ACTIVE_ENERGY_BURNED],
+        startTime: start,
+        endTime: end,
+      );
+      return activeEnergyOfPreferredSource([
+        for (final dp in points)
+          if (dp.value case final NumericHealthValue v)
+            EnergyPoint(
+              startMs: dp.dateFrom.millisecondsSinceEpoch,
+              endMs: dp.dateTo.millisecondsSinceEpoch,
+              kcal: v.numericValue.toDouble(),
+              sourceName: dp.sourceName,
+            ),
+      ]);
+    }
+    final points = await _health.getHealthIntervalDataFromTypes(
+      startDate: start,
+      endDate: end,
+      types: const [HealthDataType.ACTIVE_ENERGY_BURNED],
+      interval: end.difference(start).inSeconds,
+    );
+    double? total;
+    for (final dp in points) {
+      if (dp.value case final NumericHealthValue v) {
+        total = (total ?? 0) + v.numericValue.toDouble();
+      }
+    }
+    return total;
   }
 
   HealthSampleInput? _toSampleInput(HealthDataPoint dp) {
@@ -246,6 +299,10 @@ class HealthService {
 
   static const lastSyncKey = 'health_last_sync_ms';
 
+  /// 旧版本按来源名取单一来源求和，活动能量偏低；升级后第一次同步时，
+  /// 把已有的活动能量从最早一天起用统计查询重算一遍，成功后置为 true。
+  static const energyRecalcKey = 'health_active_energy_recalc_done';
+
   Future<bool> requestAuthorization() => _port.requestAuthorization();
 
   Future<int>? _running;
@@ -294,13 +351,13 @@ class HealthService {
     }).toList();
     final inserted = await _repo.upsertSamples(inputs);
 
+    final firstDay = DateTime(start.year, start.month, start.day);
     // 按天聚合：窗口内逐天写入（同一天重复读取覆盖，schema §2.6）。
-    for (var day = DateTime(start.year, start.month, start.day);
+    for (var day = firstDay;
         !day.isAfter(now);
         day = day.add(const Duration(days: 1))) {
       final dayEnd = day.add(const Duration(days: 1));
-      final localDate =
-          '${day.year}-${day.month.toString().padLeft(2, '0')}-${day.day.toString().padLeft(2, '0')}';
+      final localDate = _localDate(day);
       if (enabled.contains('steps')) {
         final steps = await _port.totalSteps(day, dayEnd);
         if (steps != null) {
@@ -314,11 +371,27 @@ class HealthService {
           );
         }
       }
-      if (enabled.contains('active_energy')) {
-        final kcal = _activeEnergyOfDay(result.energy, day, dayEnd);
+    }
+
+    if (enabled.contains('active_energy')) {
+      var energyStart = firstDay;
+      final recalcDone = await _settings.get(energyRecalcKey) as bool? ?? false;
+      if (!recalcDone) {
+        final earliest =
+            await _repo.earliestDailyDate(HealthMetric.activeEnergyKcal);
+        if (earliest != null) {
+          final d = DateTime.parse(earliest);
+          if (d.isBefore(energyStart)) energyStart = d;
+        }
+      }
+      for (var day = energyStart;
+          !day.isAfter(now);
+          day = day.add(const Duration(days: 1))) {
+        final dayEnd = day.add(const Duration(days: 1));
+        final kcal = await _port.activeEnergy(day, dayEnd);
         if (kcal != null) {
           await _repo.upsertDaily(
-            localDate: localDate,
+            localDate: _localDate(day),
             aggTz: _tz,
             intervalStartUtcMs: day.toUtc().millisecondsSinceEpoch,
             intervalEndUtcMs: dayEnd.toUtc().millisecondsSinceEpoch,
@@ -327,36 +400,15 @@ class HealthService {
           );
         }
       }
+      if (!recalcDone) await _settings.set(energyRecalcKey, true);
     }
 
     await _settings.set(lastSyncKey, now.millisecondsSinceEpoch);
     return inserted;
   }
 
-  /// 活动能量：health 插件没有统计查询，直接求和会把多来源重复累加，
-  /// 所以先按来源优先级（Watch > iPhone > 其他）取一个来源再求和。
-  /// 与苹果健康 App 的口径差异按 A-31 原则记录，不承诺一致。
-  double? _activeEnergyOfDay(
-      List<EnergyPoint> energy, DateTime day, DateTime dayEnd) {
-    final dayStart = day.millisecondsSinceEpoch;
-    final dayEndMs = dayEnd.millisecondsSinceEpoch;
-    final ofDay = energy
-        .where((e) => e.startMs < dayEndMs && e.endMs > dayStart)
-        .toList();
-    if (ofDay.isEmpty) return null;
-    int rank(String s) => s.toLowerCase().contains('watch')
-        ? 0
-        : s.toLowerCase().contains('iphone')
-            ? 1
-            : 2;
-    final bestRank =
-        ofDay.map((e) => rank(e.sourceName)).reduce((a, b) => a < b ? a : b);
-    var total = 0.0;
-    for (final e in ofDay.where((e) => rank(e.sourceName) == bestRank)) {
-      total += e.kcal;
-    }
-    return total;
-  }
+  static String _localDate(DateTime day) =>
+      '${day.year}-${day.month.toString().padLeft(2, '0')}-${day.day.toString().padLeft(2, '0')}';
 
   /// 某天的设备数据汇总（日视图与睡眠记录的设备参考用，schema §3.7）。
   /// 设备值在显示时计算，不写入记录版本；排序上永远让位于用户值（D-07）。

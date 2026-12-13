@@ -190,6 +190,16 @@ class HealthRepository {
                 t.localDate.equals(localDate) & t.metric.equalsValue(metric)))
           .getSingleOrNull();
 
+  /// 某指标最早有值的日期（YYYY-MM-DD），没有任何行时为 null。
+  Future<String?> earliestDailyDate(HealthMetric metric) async {
+    final min = _db.healthDaily.localDate.min();
+    final row = await (_db.selectOnly(_db.healthDaily)
+          ..addColumns([min])
+          ..where(_db.healthDaily.metric.equalsValue(metric)))
+        .getSingle();
+    return row.read(min);
+  }
+
   Future<void> saveAnchor(HealthSampleType sampleType, List<int> anchor) =>
       _db.into(_db.healthAnchors).insertOnConflictUpdate(
             HealthAnchorsCompanion.insert(

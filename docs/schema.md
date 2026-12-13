@@ -420,6 +420,7 @@
 | `home_tz` | 自动检测 | 常用时区 |
 | `idle_preorganize_sec` | `180` | 无输入多少秒后在后台预整理。只触发预整理，不代表结束或确认（R-08） |
 | `healthkit_enabled_types` | `["sleep","steps","workout","active_energy"]` | 读取哪些健康数据（R-17） |
+| `health_active_energy_recalc_done` | `false` | 活动能量改用统计查询后，是否已把旧的值从最早一天起重算覆盖（D-11）；重算成功后设为 `true`，只做一次 |
 | `consult_allow_lookup` | `true` | 咨询时是否允许模型用只读工具查阅记录（D-43） |
 | `weekly_review_auto` | `false` | 是否每周自动生成上周的周报（D-20） |
 | `cloud_backup_bookmark` / `cloud_backup_folder_name` / `cloud_backup_in_icloud` | 无 | iCloud 备份文件夹的系统书签、显示名、是否在 iCloud 云盘里（D-51） |
