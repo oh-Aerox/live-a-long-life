@@ -221,6 +221,20 @@ void main() {
         metric: HealthMetric.steps,
         value: 8000,
       );
+      await health.upsertSamples(const [
+        HealthSampleInput(
+          platformUuid: 'w1',
+          sampleType: HealthSampleType.workout,
+          startUtcMs: 0,
+          endUtcMs: 1800000,
+          tz: 'Asia/Shanghai',
+          workoutType: 'RUNNING',
+          distanceM: 5000,
+          sourceName: 'Apple Watch',
+        ),
+      ]);
+      final workout = (await sourceDb.select(sourceDb.healthSamples).get()).single;
+      await health.updateWorkoutHeartRate(workout.id, avg: 150, max: 172);
 
       final out = Directory(p.join(tempDir.path, 'export'));
       await ExportService(sourceDb, filesDir: sourceFiles).export(out);
@@ -240,6 +254,10 @@ void main() {
 
         final daily = await (restored.select(restored.healthDaily)).get();
         expect(daily.single.value, 8000);
+        // 体能训练的心率列（schemaVersion 20）随导出恢复。
+        final w = (await restored.select(restored.healthSamples).get()).single;
+        expect(w.avgHeartRate, 150);
+        expect(w.maxHeartRate, 172);
         // 模型配置不进备份（schema §4.3）。
         expect(await restored.select(restored.modelConfigs).get(), isEmpty);
       } finally {

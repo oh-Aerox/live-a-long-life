@@ -190,6 +190,34 @@ class HealthRepository {
                 t.localDate.equals(localDate) & t.metric.equalsValue(metric)))
           .getSingleOrNull();
 
+  /// 时间范围内开始、还没有心率的体能训练（不含已在来源删除的）。
+  Future<List<HealthSample>> workoutsWithoutHeartRate({
+    required int startUtcMs,
+    required int endUtcMs,
+  }) =>
+      (_db.select(_db.healthSamples)
+            ..where((t) =>
+                t.sampleType.equalsValue(HealthSampleType.workout) &
+                t.removedInSourceAt.isNull() &
+                t.avgHeartRate.isNull() &
+                t.startUtc.isBiggerOrEqualValue(startUtcMs) &
+                t.startUtc.isSmallerThanValue(endUtcMs)))
+          .get();
+
+  /// 写入体能训练的平均、最高心率，并记变更日志（电脑端随同步收到）。
+  Future<void> updateWorkoutHeartRate(String id,
+      {required double avg, required double max}) {
+    return _db.transaction(() async {
+      await (_db.update(_db.healthSamples)..where((t) => t.id.equals(id)))
+          .write(HealthSamplesCompanion(
+        avgHeartRate: Value(avg),
+        maxHeartRate: Value(max),
+      ));
+      await _db.logChange(
+          deviceId: _ctx.deviceId, table: 'health_samples', entityId: id);
+    });
+  }
+
   /// 某指标最早有值的日期（YYYY-MM-DD），没有任何行时为 null。
   Future<String?> earliestDailyDate(HealthMetric metric) async {
     final min = _db.healthDaily.localDate.min();

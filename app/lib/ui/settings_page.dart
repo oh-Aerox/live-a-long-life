@@ -235,7 +235,16 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
             AdaptiveTile(
               title: const Text('读取健康数据'),
-              subtitle: const Text('睡眠、步数、体能训练、活动能量。只读取，不写入'),
+              // 健身数据回补时说明在读什么（plan-fitness §4）。
+              subtitle: ValueListenableBuilder<bool>(
+                valueListenable: widget.services.healthService.backfilling,
+                builder: (_, backfilling, _) => Text(backfilling
+                    ? '正在读取 9 月 1 日以来的数据'
+                    : Platform.isIOS
+                        ? '睡眠、步数、体能训练、活动能量，以及锻炼、站立、'
+                            '心率等健身数据。只读取，不写入'
+                        : '睡眠、步数、体能训练、活动能量。只读取，不写入'),
+              ),
               trailing: Switch.adaptive(
                 value: _healthEnabled,
                 onChanged: _busy ? null : (v) => _toggleHealth(v),

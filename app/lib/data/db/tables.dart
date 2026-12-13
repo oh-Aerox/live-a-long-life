@@ -44,7 +44,17 @@ enum HealthSampleType { sleep, workout }
 
 enum SleepStage { inBed, asleepUnspecified, core, deep, rem, awake }
 
-enum HealthMetric { steps, activeEnergyKcal }
+/// 按天聚合的设备指标（schema §2.6）。新增值时注意：旧版本读到不认识的
+/// 值会出错，读 health_daily 整表的地方都按 [HealthMetric.values] 过滤。
+enum HealthMetric {
+  steps,
+  activeEnergyKcal,
+  exerciseMinutes,
+  standMinutes,
+  distanceWalkingRunningM,
+  basalEnergyKcal,
+  restingHeartRate,
+}
 
 enum OrganizeTrigger { doneMarker, idle, dailyReview, userReorganize }
 
@@ -249,6 +259,9 @@ class HealthSamples extends Table with CommonColumns {
   TextColumn get workoutType => text().nullable()();
   RealColumn get energyKcal => real().nullable()();
   RealColumn get distanceM => real().nullable()();
+  /// 体能训练时段内的平均、最高心率（次/分）；没有心率样本时为空。
+  RealColumn get avgHeartRate => real().nullable()();
+  RealColumn get maxHeartRate => real().nullable()();
   TextColumn get sourceName => text()();
   IntColumn get fetchedAt => integer()();
   IntColumn get removedInSourceAt => integer().nullable()();

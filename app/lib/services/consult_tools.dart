@@ -122,7 +122,8 @@ class ConsultTools {
     const ToolSpec(
       name: 'get_device_data',
       description: '按日期范围查手机/手表健康数据：睡眠时长与入睡醒来时间、步数、'
-          '活动能量、体能训练。单次最多 31 天。',
+          '活动能量、锻炼分钟、站立分钟、步行跑步距离、静息能量、静息心率、'
+          '体能训练（含距离和平均/最高心率）。单次最多 31 天。',
       parameters: {
         'type': 'object',
         'properties': _dateRange,
@@ -277,6 +278,12 @@ class ConsultTools {
         if (data.steps != null) 'steps': data.steps!.round(),
         if (data.activeEnergyKcal != null)
           'active_energy_kcal': data.activeEnergyKcal!.round(),
+        for (final MapEntry(key: m, value: v) in data.fitness.entries)
+          if (m == HealthMetric.distanceWalkingRunningM)
+            'distance_walking_running_km':
+                double.parse((v / 1000).toStringAsFixed(2))
+          else
+            enumToDb(m): v.round(),
         if (data.workouts.isNotEmpty)
           'workouts': [
             for (final w in data.workouts)
@@ -284,6 +291,12 @@ class ConsultTools {
                 workoutLabel(w.workoutType),
                 '${_clock(w.startUtc)} 起 ${((w.endUtc - w.startUtc) / 60000).round()} 分钟',
                 if (w.energyKcal != null) '${w.energyKcal!.round()} 千卡',
+                if (w.distanceM != null && w.distanceM! > 0)
+                  '${(w.distanceM! / 1000).toStringAsFixed(2)} 公里',
+                if (w.avgHeartRate != null)
+                  '平均心率 ${w.avgHeartRate!.round()}',
+                if (w.maxHeartRate != null)
+                  '最高心率 ${w.maxHeartRate!.round()}',
               ].join('，'),
           ],
       });

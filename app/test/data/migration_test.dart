@@ -43,6 +43,8 @@ void main() {
         containsAll(['page_overrides', 'line_edits']));
     expect(await columnsOf(db, 'lab_results'), isNotEmpty);
     expect(await columnsOf(db, 'consult_messages'), isNotEmpty);
+    expect(await columnsOf(db, 'health_samples'),
+        containsAll(['avg_heart_rate', 'max_heart_rate']));
   }
 
   test('v8 → 当前：v9 建表已含 v12 的列，不重复加列', () async {
@@ -70,6 +72,16 @@ void main() {
     await db.customSelect('SELECT 1').get();
     await db.customStatement('ALTER TABLE medical_documents DROP COLUMN line_edits');
     await db.customStatement('PRAGMA user_version = 14');
+    await db.close();
+    await expectUpgradesToCurrent();
+  });
+
+  test('v19 → 当前：体能训练加平均、最高心率列', () async {
+    final db = AppDatabase(NativeDatabase(file));
+    await db.customSelect('SELECT 1').get();
+    await db.customStatement('ALTER TABLE health_samples DROP COLUMN avg_heart_rate');
+    await db.customStatement('ALTER TABLE health_samples DROP COLUMN max_heart_rate');
+    await db.customStatement('PRAGMA user_version = 19');
     await db.close();
     await expectUpgradesToCurrent();
   });

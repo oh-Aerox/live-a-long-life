@@ -93,7 +93,7 @@
 - **HealthKit**：`Runner.entitlements` 开 HealthKit capability，只读不写（D-11）。health 插件不支持 `HKAnchoredObjectQuery`，拿不到锚点和"已删除样本"，所以：
   - 增量同步按时间窗重读（上次同步往前多读 2 天），按样本 UUID 幂等去重；
   - 苹果健康里删除的样本暂时无法同步删除，缺席也不判定为删除；`health_anchors` 表为将来的原生实现保留；
-  - 按天的步数、活动能量用统计查询：步数用 `getTotalStepsInInterval`，活动能量用 `getHealthIntervalDataFromTypes`（`HKStatisticsCollectionQuery` + `.cumulativeSum`），每天单独查一次、整天作为一个分桶，由系统按"健康"App 的来源优先级去重。不要读原始样本再自己按来源名挑一个来源求和：手表改过名字、或一天里多个来源各记一段时，会丢掉大部分能量（曾因此出现活动能量只有几千卡、远低于当天训练消耗的情况）。升级到统计查询后第一次同步，会把已有的活动能量从最早一天起重算覆盖（设置键 `health_active_energy_recalc_done`）。安卓 Health Connect 上插件的区间查询未经真机验证，活动能量仍读原始点、按来源取单一来源求和；
+  - 按天的步数、活动能量、步行跑步距离、静息能量、静息心率用统计查询：步数用 `getTotalStepsInInterval`，其余用 `getHealthIntervalDataFromTypes`（`HKStatisticsCollectionQuery`，累计量 `.cumulativeSum`、离散量 `.discreteAverage`），每天单独查一次、整天作为一个分桶，由系统按"健康"App 的来源优先级去重。锻炼时间、站立时间不在插件区间查询支持的类型里（会报 `INVALID_TYPE`），只能读原始样本，按来源分别求和取最大的（D-53）；站立时间插件按秒返回。不要读原始样本再自己按来源名挑一个来源求和：手表改过名字、或一天里多个来源各记一段时，会丢掉大部分能量（曾因此出现活动能量只有几千卡、远低于当天训练消耗的情况）。升级到统计查询后第一次同步，会把已有的活动能量从最早一天起重算覆盖（设置键 `health_active_energy_recalc_done`）。安卓 Health Connect 上插件的区间查询未经真机验证，活动能量仍读原始点、按来源取单一来源求和；
   - 睡眠合并是纯函数（`sleep_merge.dart`），按 D-11 规则，便于单测。
 - **签名到期读取**：设置页从 `embedded.mobileprovision` 读到期日，到期前在应用内提醒（D-19）。
 

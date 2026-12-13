@@ -164,6 +164,7 @@
 | `sleep_stage` | 枚举，可空 | `in_bed` 在床 / `asleep_unspecified` 睡着（未分期）/ `core` 核心睡眠 / `deep` 深睡 / `rem` 快速眼动 / `awake` 清醒 |
 | `workout_type` | 文本，可空 | HealthKit 的运动类型标识 |
 | `energy_kcal` / `distance_m` | 数值，可空 | 体能训练消耗的能量、距离 |
+| `avg_heart_rate` / `max_heart_rate` | 数值，可空 | 体能训练时段内的平均、最高心率（次/分），只用样本最多的来源；没有心率样本时为空（D-53） |
 | `source_name` | 文本 | 写入苹果健康的来源应用或设备名称 |
 | `fetched_at` | UTC 时刻 | 本应用读取到这条样本的时间 |
 | `removed_in_source_at` | UTC 时刻，可空 | anchored query 报告这条样本已在苹果健康中删除的时间。有值时不参与显示和分析 |
@@ -174,15 +175,15 @@
 
 ### 2.6 `health_daily` 设备健康数据（按天聚合）
 
-用于步数和活动能量（D-11）。
+用于步数、活动能量和健身的每日指标（D-11、D-53）。
 
 | 字段 | 说明 |
 |---|---|
 | `local_date` | 聚合所用时区下的自然日期（00:00—24:00） |
 | `agg_tz` | 聚合时使用的 IANA 时区，即当时设备的时区（D-11） |
 | `interval_start_utc` / `interval_end_utc` | 这一天在 `agg_tz` 下对应的起止 UTC 时刻 |
-| `metric` | `steps` 步数 / `active_energy_kcal` 活动能量 |
-| `value` | 数值，来自 HealthKit 统计查询（已由系统处理多来源去重） |
+| `metric` | `steps` 步数 / `active_energy_kcal` 活动能量（千卡）/ `exercise_minutes` 锻炼分钟 / `stand_minutes` 站立分钟（不是圆环的站立小时数）/ `distance_walking_running_m` 步行跑步距离（米）/ `basal_energy_kcal` 静息能量（千卡）/ `resting_heart_rate` 静息心率（次/分）。读整表时只取认识的值，更新版本同步来的新指标跳过（D-53） |
+| `value` | 数值。步数、活动能量、距离、静息能量、静息心率来自 HealthKit 统计查询（已由系统处理多来源去重）；锻炼分钟、站立分钟取合计最大的一个来源（D-53） |
 | `fetched_at` | 读取时间。同一天重复读取时覆盖本行，因为这是设备数据，不是用户数据 |
 
 **"没有这一行"表示"暂未读取到"，不表示数值为 0**（D-11）。
@@ -419,8 +420,9 @@
 | `day_view_start` | `"00:00"` | 按日视图从几点开始分组。只影响显示，不修改记录日期（D-06） |
 | `home_tz` | 自动检测 | 常用时区 |
 | `idle_preorganize_sec` | `180` | 无输入多少秒后在后台预整理。只触发预整理，不代表结束或确认（R-08） |
-| `healthkit_enabled_types` | `["sleep","steps","workout","active_energy"]` | 读取哪些健康数据（R-17） |
+| `healthkit_enabled_types` | `["sleep","steps","workout","active_energy","fitness"]` | 读取哪些健康数据（R-17）；`fitness` 控制健身的每日指标和训练心率（D-53） |
 | `health_active_energy_recalc_done` | `false` | 活动能量改用统计查询后，是否已把旧的值从最早一天起重算覆盖（D-11）；重算成功后设为 `true`，只做一次 |
+| `health_fitness_backfill_done` | `false` | 健身数据是否已从 2026-09-01 起回补完（D-53）；全部成功后设为 `true`，只做一次 |
 | `consult_allow_lookup` | `true` | 咨询时是否允许模型用只读工具查阅记录（D-43） |
 | `weekly_review_auto` | `false` | 是否每周自动生成上周的周报（D-20） |
 | `cloud_backup_bookmark` / `cloud_backup_folder_name` / `cloud_backup_in_icloud` | 无 | iCloud 备份文件夹的系统书签、显示名、是否在 iCloud 云盘里（D-51） |

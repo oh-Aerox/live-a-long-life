@@ -5265,6 +5265,28 @@ class $HealthSamplesTable extends HealthSamples
     type: DriftSqlType.double,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _avgHeartRateMeta = const VerificationMeta(
+    'avgHeartRate',
+  );
+  @override
+  late final GeneratedColumn<double> avgHeartRate = GeneratedColumn<double>(
+    'avg_heart_rate',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _maxHeartRateMeta = const VerificationMeta(
+    'maxHeartRate',
+  );
+  @override
+  late final GeneratedColumn<double> maxHeartRate = GeneratedColumn<double>(
+    'max_heart_rate',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _sourceNameMeta = const VerificationMeta(
     'sourceName',
   );
@@ -5318,6 +5340,8 @@ class $HealthSamplesTable extends HealthSamples
     workoutType,
     energyKcal,
     distanceM,
+    avgHeartRate,
+    maxHeartRate,
     sourceName,
     fetchedAt,
     removedInSourceAt,
@@ -5452,6 +5476,24 @@ class $HealthSamplesTable extends HealthSamples
         distanceM.isAcceptableOrUnknown(data['distance_m']!, _distanceMMeta),
       );
     }
+    if (data.containsKey('avg_heart_rate')) {
+      context.handle(
+        _avgHeartRateMeta,
+        avgHeartRate.isAcceptableOrUnknown(
+          data['avg_heart_rate']!,
+          _avgHeartRateMeta,
+        ),
+      );
+    }
+    if (data.containsKey('max_heart_rate')) {
+      context.handle(
+        _maxHeartRateMeta,
+        maxHeartRate.isAcceptableOrUnknown(
+          data['max_heart_rate']!,
+          _maxHeartRateMeta,
+        ),
+      );
+    }
     if (data.containsKey('source_name')) {
       context.handle(
         _sourceNameMeta,
@@ -5562,6 +5604,14 @@ class $HealthSamplesTable extends HealthSamples
         DriftSqlType.double,
         data['${effectivePrefix}distance_m'],
       ),
+      avgHeartRate: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}avg_heart_rate'],
+      ),
+      maxHeartRate: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}max_heart_rate'],
+      ),
       sourceName: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}source_name'],
@@ -5609,6 +5659,10 @@ class HealthSample extends DataClass implements Insertable<HealthSample> {
   final String? workoutType;
   final double? energyKcal;
   final double? distanceM;
+
+  /// 体能训练时段内的平均、最高心率（次/分）；没有心率样本时为空。
+  final double? avgHeartRate;
+  final double? maxHeartRate;
   final String sourceName;
   final int fetchedAt;
   final int? removedInSourceAt;
@@ -5631,6 +5685,8 @@ class HealthSample extends DataClass implements Insertable<HealthSample> {
     this.workoutType,
     this.energyKcal,
     this.distanceM,
+    this.avgHeartRate,
+    this.maxHeartRate,
     required this.sourceName,
     required this.fetchedAt,
     this.removedInSourceAt,
@@ -5676,6 +5732,12 @@ class HealthSample extends DataClass implements Insertable<HealthSample> {
     if (!nullToAbsent || distanceM != null) {
       map['distance_m'] = Variable<double>(distanceM);
     }
+    if (!nullToAbsent || avgHeartRate != null) {
+      map['avg_heart_rate'] = Variable<double>(avgHeartRate);
+    }
+    if (!nullToAbsent || maxHeartRate != null) {
+      map['max_heart_rate'] = Variable<double>(maxHeartRate);
+    }
     map['source_name'] = Variable<String>(sourceName);
     map['fetched_at'] = Variable<int>(fetchedAt);
     if (!nullToAbsent || removedInSourceAt != null) {
@@ -5718,6 +5780,12 @@ class HealthSample extends DataClass implements Insertable<HealthSample> {
       distanceM: distanceM == null && nullToAbsent
           ? const Value.absent()
           : Value(distanceM),
+      avgHeartRate: avgHeartRate == null && nullToAbsent
+          ? const Value.absent()
+          : Value(avgHeartRate),
+      maxHeartRate: maxHeartRate == null && nullToAbsent
+          ? const Value.absent()
+          : Value(maxHeartRate),
       sourceName: Value(sourceName),
       fetchedAt: Value(fetchedAt),
       removedInSourceAt: removedInSourceAt == null && nullToAbsent
@@ -5750,6 +5818,8 @@ class HealthSample extends DataClass implements Insertable<HealthSample> {
       workoutType: serializer.fromJson<String?>(json['workoutType']),
       energyKcal: serializer.fromJson<double?>(json['energyKcal']),
       distanceM: serializer.fromJson<double?>(json['distanceM']),
+      avgHeartRate: serializer.fromJson<double?>(json['avgHeartRate']),
+      maxHeartRate: serializer.fromJson<double?>(json['maxHeartRate']),
       sourceName: serializer.fromJson<String>(json['sourceName']),
       fetchedAt: serializer.fromJson<int>(json['fetchedAt']),
       removedInSourceAt: serializer.fromJson<int?>(json['removedInSourceAt']),
@@ -5777,6 +5847,8 @@ class HealthSample extends DataClass implements Insertable<HealthSample> {
       'workoutType': serializer.toJson<String?>(workoutType),
       'energyKcal': serializer.toJson<double?>(energyKcal),
       'distanceM': serializer.toJson<double?>(distanceM),
+      'avgHeartRate': serializer.toJson<double?>(avgHeartRate),
+      'maxHeartRate': serializer.toJson<double?>(maxHeartRate),
       'sourceName': serializer.toJson<String>(sourceName),
       'fetchedAt': serializer.toJson<int>(fetchedAt),
       'removedInSourceAt': serializer.toJson<int?>(removedInSourceAt),
@@ -5802,6 +5874,8 @@ class HealthSample extends DataClass implements Insertable<HealthSample> {
     Value<String?> workoutType = const Value.absent(),
     Value<double?> energyKcal = const Value.absent(),
     Value<double?> distanceM = const Value.absent(),
+    Value<double?> avgHeartRate = const Value.absent(),
+    Value<double?> maxHeartRate = const Value.absent(),
     String? sourceName,
     int? fetchedAt,
     Value<int?> removedInSourceAt = const Value.absent(),
@@ -5826,6 +5900,8 @@ class HealthSample extends DataClass implements Insertable<HealthSample> {
     workoutType: workoutType.present ? workoutType.value : this.workoutType,
     energyKcal: energyKcal.present ? energyKcal.value : this.energyKcal,
     distanceM: distanceM.present ? distanceM.value : this.distanceM,
+    avgHeartRate: avgHeartRate.present ? avgHeartRate.value : this.avgHeartRate,
+    maxHeartRate: maxHeartRate.present ? maxHeartRate.value : this.maxHeartRate,
     sourceName: sourceName ?? this.sourceName,
     fetchedAt: fetchedAt ?? this.fetchedAt,
     removedInSourceAt: removedInSourceAt.present
@@ -5868,6 +5944,12 @@ class HealthSample extends DataClass implements Insertable<HealthSample> {
           ? data.energyKcal.value
           : this.energyKcal,
       distanceM: data.distanceM.present ? data.distanceM.value : this.distanceM,
+      avgHeartRate: data.avgHeartRate.present
+          ? data.avgHeartRate.value
+          : this.avgHeartRate,
+      maxHeartRate: data.maxHeartRate.present
+          ? data.maxHeartRate.value
+          : this.maxHeartRate,
       sourceName: data.sourceName.present
           ? data.sourceName.value
           : this.sourceName,
@@ -5899,6 +5981,8 @@ class HealthSample extends DataClass implements Insertable<HealthSample> {
           ..write('workoutType: $workoutType, ')
           ..write('energyKcal: $energyKcal, ')
           ..write('distanceM: $distanceM, ')
+          ..write('avgHeartRate: $avgHeartRate, ')
+          ..write('maxHeartRate: $maxHeartRate, ')
           ..write('sourceName: $sourceName, ')
           ..write('fetchedAt: $fetchedAt, ')
           ..write('removedInSourceAt: $removedInSourceAt')
@@ -5926,6 +6010,8 @@ class HealthSample extends DataClass implements Insertable<HealthSample> {
     workoutType,
     energyKcal,
     distanceM,
+    avgHeartRate,
+    maxHeartRate,
     sourceName,
     fetchedAt,
     removedInSourceAt,
@@ -5952,6 +6038,8 @@ class HealthSample extends DataClass implements Insertable<HealthSample> {
           other.workoutType == this.workoutType &&
           other.energyKcal == this.energyKcal &&
           other.distanceM == this.distanceM &&
+          other.avgHeartRate == this.avgHeartRate &&
+          other.maxHeartRate == this.maxHeartRate &&
           other.sourceName == this.sourceName &&
           other.fetchedAt == this.fetchedAt &&
           other.removedInSourceAt == this.removedInSourceAt);
@@ -5976,6 +6064,8 @@ class HealthSamplesCompanion extends UpdateCompanion<HealthSample> {
   final Value<String?> workoutType;
   final Value<double?> energyKcal;
   final Value<double?> distanceM;
+  final Value<double?> avgHeartRate;
+  final Value<double?> maxHeartRate;
   final Value<String> sourceName;
   final Value<int> fetchedAt;
   final Value<int?> removedInSourceAt;
@@ -5999,6 +6089,8 @@ class HealthSamplesCompanion extends UpdateCompanion<HealthSample> {
     this.workoutType = const Value.absent(),
     this.energyKcal = const Value.absent(),
     this.distanceM = const Value.absent(),
+    this.avgHeartRate = const Value.absent(),
+    this.maxHeartRate = const Value.absent(),
     this.sourceName = const Value.absent(),
     this.fetchedAt = const Value.absent(),
     this.removedInSourceAt = const Value.absent(),
@@ -6023,6 +6115,8 @@ class HealthSamplesCompanion extends UpdateCompanion<HealthSample> {
     this.workoutType = const Value.absent(),
     this.energyKcal = const Value.absent(),
     this.distanceM = const Value.absent(),
+    this.avgHeartRate = const Value.absent(),
+    this.maxHeartRate = const Value.absent(),
     required String sourceName,
     required int fetchedAt,
     this.removedInSourceAt = const Value.absent(),
@@ -6057,6 +6151,8 @@ class HealthSamplesCompanion extends UpdateCompanion<HealthSample> {
     Expression<String>? workoutType,
     Expression<double>? energyKcal,
     Expression<double>? distanceM,
+    Expression<double>? avgHeartRate,
+    Expression<double>? maxHeartRate,
     Expression<String>? sourceName,
     Expression<int>? fetchedAt,
     Expression<int>? removedInSourceAt,
@@ -6081,6 +6177,8 @@ class HealthSamplesCompanion extends UpdateCompanion<HealthSample> {
       if (workoutType != null) 'workout_type': workoutType,
       if (energyKcal != null) 'energy_kcal': energyKcal,
       if (distanceM != null) 'distance_m': distanceM,
+      if (avgHeartRate != null) 'avg_heart_rate': avgHeartRate,
+      if (maxHeartRate != null) 'max_heart_rate': maxHeartRate,
       if (sourceName != null) 'source_name': sourceName,
       if (fetchedAt != null) 'fetched_at': fetchedAt,
       if (removedInSourceAt != null) 'removed_in_source_at': removedInSourceAt,
@@ -6107,6 +6205,8 @@ class HealthSamplesCompanion extends UpdateCompanion<HealthSample> {
     Value<String?>? workoutType,
     Value<double?>? energyKcal,
     Value<double?>? distanceM,
+    Value<double?>? avgHeartRate,
+    Value<double?>? maxHeartRate,
     Value<String>? sourceName,
     Value<int>? fetchedAt,
     Value<int?>? removedInSourceAt,
@@ -6131,6 +6231,8 @@ class HealthSamplesCompanion extends UpdateCompanion<HealthSample> {
       workoutType: workoutType ?? this.workoutType,
       energyKcal: energyKcal ?? this.energyKcal,
       distanceM: distanceM ?? this.distanceM,
+      avgHeartRate: avgHeartRate ?? this.avgHeartRate,
+      maxHeartRate: maxHeartRate ?? this.maxHeartRate,
       sourceName: sourceName ?? this.sourceName,
       fetchedAt: fetchedAt ?? this.fetchedAt,
       removedInSourceAt: removedInSourceAt ?? this.removedInSourceAt,
@@ -6199,6 +6301,12 @@ class HealthSamplesCompanion extends UpdateCompanion<HealthSample> {
     if (distanceM.present) {
       map['distance_m'] = Variable<double>(distanceM.value);
     }
+    if (avgHeartRate.present) {
+      map['avg_heart_rate'] = Variable<double>(avgHeartRate.value);
+    }
+    if (maxHeartRate.present) {
+      map['max_heart_rate'] = Variable<double>(maxHeartRate.value);
+    }
     if (sourceName.present) {
       map['source_name'] = Variable<String>(sourceName.value);
     }
@@ -6235,6 +6343,8 @@ class HealthSamplesCompanion extends UpdateCompanion<HealthSample> {
           ..write('workoutType: $workoutType, ')
           ..write('energyKcal: $energyKcal, ')
           ..write('distanceM: $distanceM, ')
+          ..write('avgHeartRate: $avgHeartRate, ')
+          ..write('maxHeartRate: $maxHeartRate, ')
           ..write('sourceName: $sourceName, ')
           ..write('fetchedAt: $fetchedAt, ')
           ..write('removedInSourceAt: $removedInSourceAt, ')
@@ -23322,6 +23432,8 @@ typedef $$HealthSamplesTableCreateCompanionBuilder =
       Value<String?> workoutType,
       Value<double?> energyKcal,
       Value<double?> distanceM,
+      Value<double?> avgHeartRate,
+      Value<double?> maxHeartRate,
       required String sourceName,
       required int fetchedAt,
       Value<int?> removedInSourceAt,
@@ -23347,6 +23459,8 @@ typedef $$HealthSamplesTableUpdateCompanionBuilder =
       Value<String?> workoutType,
       Value<double?> energyKcal,
       Value<double?> distanceM,
+      Value<double?> avgHeartRate,
+      Value<double?> maxHeartRate,
       Value<String> sourceName,
       Value<int> fetchedAt,
       Value<int?> removedInSourceAt,
@@ -23451,6 +23565,16 @@ class $$HealthSamplesTableFilterComposer
 
   ColumnFilters<double> get distanceM => $composableBuilder(
     column: $table.distanceM,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get avgHeartRate => $composableBuilder(
+    column: $table.avgHeartRate,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get maxHeartRate => $composableBuilder(
+    column: $table.maxHeartRate,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -23569,6 +23693,16 @@ class $$HealthSamplesTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<double> get avgHeartRate => $composableBuilder(
+    column: $table.avgHeartRate,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get maxHeartRate => $composableBuilder(
+    column: $table.maxHeartRate,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get sourceName => $composableBuilder(
     column: $table.sourceName,
     builder: (column) => ColumnOrderings(column),
@@ -23666,6 +23800,16 @@ class $$HealthSamplesTableAnnotationComposer
   GeneratedColumn<double> get distanceM =>
       $composableBuilder(column: $table.distanceM, builder: (column) => column);
 
+  GeneratedColumn<double> get avgHeartRate => $composableBuilder(
+    column: $table.avgHeartRate,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get maxHeartRate => $composableBuilder(
+    column: $table.maxHeartRate,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<String> get sourceName => $composableBuilder(
     column: $table.sourceName,
     builder: (column) => column,
@@ -23729,6 +23873,8 @@ class $$HealthSamplesTableTableManager
                 Value<String?> workoutType = const Value.absent(),
                 Value<double?> energyKcal = const Value.absent(),
                 Value<double?> distanceM = const Value.absent(),
+                Value<double?> avgHeartRate = const Value.absent(),
+                Value<double?> maxHeartRate = const Value.absent(),
                 Value<String> sourceName = const Value.absent(),
                 Value<int> fetchedAt = const Value.absent(),
                 Value<int?> removedInSourceAt = const Value.absent(),
@@ -23752,6 +23898,8 @@ class $$HealthSamplesTableTableManager
                 workoutType: workoutType,
                 energyKcal: energyKcal,
                 distanceM: distanceM,
+                avgHeartRate: avgHeartRate,
+                maxHeartRate: maxHeartRate,
                 sourceName: sourceName,
                 fetchedAt: fetchedAt,
                 removedInSourceAt: removedInSourceAt,
@@ -23777,6 +23925,8 @@ class $$HealthSamplesTableTableManager
                 Value<String?> workoutType = const Value.absent(),
                 Value<double?> energyKcal = const Value.absent(),
                 Value<double?> distanceM = const Value.absent(),
+                Value<double?> avgHeartRate = const Value.absent(),
+                Value<double?> maxHeartRate = const Value.absent(),
                 required String sourceName,
                 required int fetchedAt,
                 Value<int?> removedInSourceAt = const Value.absent(),
@@ -23800,6 +23950,8 @@ class $$HealthSamplesTableTableManager
                 workoutType: workoutType,
                 energyKcal: energyKcal,
                 distanceM: distanceM,
+                avgHeartRate: avgHeartRate,
+                maxHeartRate: maxHeartRate,
                 sourceName: sourceName,
                 fetchedAt: fetchedAt,
                 removedInSourceAt: removedInSourceAt,

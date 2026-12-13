@@ -30,8 +30,11 @@ const weeklyReviewSystemPrompt = '''
 - 每条事实陈述末尾标注 [C1] [C2] 这样的引用号，citations 里给出该陈述
   依据的 record_revision_ids（用输入里给出的 revision_id，不要编造）；
 - 只描述记录里有的事实和趋势，没有数据的方面写"本周没有记录"；
-- health_daily（步数、活动能量）和 health_device（每晚睡眠：时长、入睡、
-  醒来；体能训练）是苹果健康等设备数据，睡眠、运动两节要据此描述；它们
+- health_daily（步数 steps、活动能量 active_energy_kcal、锻炼分钟
+  exercise_minutes、站立分钟 stand_minutes、步行跑步距离
+  distance_walking_running_m（米）、静息能量 basal_energy_kcal、静息心率
+  resting_heart_rate）和 health_device（每晚睡眠：时长、入睡、醒来；体能
+  训练，可能带距离和平均、最高心率）是苹果健康等设备数据，睡眠、运动两节要据此描述；它们
   没有 revision_id，不要为它们编造引用，写明"设备数据"即可。用户记录与
   设备数据都没有时才写"本周没有记录"；sleep_minutes 为空表示只有在床数据、
   睡眠时长未知，不要把在床时长当成睡眠时长；
@@ -230,10 +233,12 @@ class AnalysisService {
         'data': jsonDecode(rev.data),
       });
     }
+    // 只读认识的指标：手机升级后可能同步来新指标，旧行不能让周报失败。
     final daily = await (_db.select(_db.healthDaily)
           ..where((t) =>
               t.localDate.isBiggerOrEqualValue(periodStart) &
-              t.localDate.isSmallerOrEqualValue(periodEnd)))
+              t.localDate.isSmallerOrEqualValue(periodEnd) &
+              t.metric.isInValues(HealthMetric.values)))
         .get();
 
     final device = <Map<String, Object?>>[];
@@ -268,6 +273,12 @@ class AnalysisService {
                   'start': hm(w.startUtc),
                   'minutes': ((w.endUtc - w.startUtc) / 60000).round(),
                   if (w.energyKcal != null) 'kcal': w.energyKcal!.round(),
+                  if (w.distanceM != null && w.distanceM! > 0)
+                    'km': (w.distanceM! / 1000).toStringAsFixed(2),
+                  if (w.avgHeartRate != null)
+                    'avg_heart_rate': w.avgHeartRate!.round(),
+                  if (w.maxHeartRate != null)
+                    'max_heart_rate': w.maxHeartRate!.round(),
                 },
             ],
         });

@@ -11,7 +11,7 @@
 | [prompts.md](prompts.md) | 发给模型的全部提示词与输入范围 |
 | [platform-matrix.md](platform-matrix.md) | 各平台能力的实现与验证状态（P 编号） |
 | [plan-android.md](plan-android.md) | 安卓端适配计划与进度 |
-| [plan-fitness.md](plan-fitness.md) | 健身数据（锻炼分钟、站立、训练心率等）入库、同步与导出 `健身.md` 的计划与进度 |
+| [plan-fitness.md](plan-fitness.md) | 健身数据入库、同步与导出 `健身.md` 的进度（方案见 D-53） |
 | [development.md](development.md) | 开发说明：工程约定、主要依赖、平台技术要点与已知问题 |
 
 ## 编号约定

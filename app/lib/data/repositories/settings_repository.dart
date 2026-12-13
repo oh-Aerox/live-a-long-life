@@ -16,7 +16,13 @@ class SettingsRepository {
     'review_enabled': true,
     'day_view_start': '00:00',
     'idle_preorganize_sec': 180,
-    'healthkit_enabled_types': ['sleep', 'steps', 'workout', 'active_energy'],
+    'healthkit_enabled_types': [
+      'sleep',
+      'steps',
+      'workout',
+      'active_energy',
+      'fitness',
+    ],
     'consult_allow_lookup': true,
   };
 

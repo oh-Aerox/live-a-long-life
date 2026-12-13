@@ -358,6 +358,85 @@ void main() {
     expect(read('索引.md'), contains('[周报](周报/目录.md)（1 份）'));
   });
 
+  test('健身.md：每日活动与体能训练详情（距离、配速、心率）；不认识的指标跳过', () async {
+    final db = env.db;
+    Future<void> daily(String date, HealthMetric m, double v) => db
+        .into(db.healthDaily)
+        .insert(
+          HealthDailyCompanion.insert(
+            id: '$date-${m.name}',
+            userId: 'u',
+            createdAt: 0,
+            createdOnDevice: 'd',
+            localDate: date,
+            aggTz: 'Asia/Shanghai',
+            intervalStartUtc: 0,
+            intervalEndUtc: 0,
+            metric: m,
+            value: v,
+            fetchedAt: 0,
+          ),
+        );
+    await daily('2026-12-11', HealthMetric.activeEnergyKcal, 637.4);
+    await daily('2026-12-11', HealthMetric.exerciseMinutes, 66);
+    await daily('2026-12-11', HealthMetric.standMinutes, 142.3);
+    await daily('2026-12-11', HealthMetric.distanceWalkingRunningM, 7234);
+    await daily('2026-12-11', HealthMetric.basalEnergyKcal, 1680);
+    await daily('2026-12-11', HealthMetric.restingHeartRate, 58.2);
+    await daily('2026-12-10', HealthMetric.steps, 5000);
+    // 更新版本的手机同步来的、这一版不认识的指标。
+    await db.customStatement(
+      "INSERT INTO health_daily (id, user_id, created_at, created_on_device, "
+      "local_date, agg_tz, interval_start_utc, interval_end_utc, metric, "
+      "value, fetched_at) VALUES ('x', 'u', 0, 'd', '2026-12-11', "
+      "'Asia/Shanghai', 0, 0, 'vo2_max', 40, 0)",
+    );
+    final start = DateTime.utc(2026, 12, 8, 11, 5); // 上海 19:05
+    await db
+        .into(db.healthSamples)
+        .insert(
+          HealthSamplesCompanion.insert(
+            id: 'w1',
+            userId: 'u',
+            createdAt: 0,
+            createdOnDevice: 'd',
+            platformUuid: 'w1',
+            sampleType: HealthSampleType.workout,
+            startUtc: start.millisecondsSinceEpoch,
+            endUtc: start
+                .add(const Duration(minutes: 37))
+                .millisecondsSinceEpoch,
+            tz: 'Asia/Shanghai',
+            workoutType: const Value('RUNNING'),
+            energyKcal: const Value(328),
+            distanceM: const Value(5100),
+            avgHeartRate: const Value(151.6),
+            maxHeartRate: const Value(171),
+            sourceName: 'Apple Watch',
+            fetchedAt: 0,
+          ),
+        );
+
+    await run();
+    final fitness = read('健身.md');
+    expect(
+      fitness,
+      contains('| 2026-12-11 | 637 | 66 | 142 | 7.2 | 1680 | 58 |'),
+    );
+    // 只有步数的那天不在健身表里。
+    expect(fitness, isNot(contains('2026-12-10')));
+    expect(
+      fitness,
+      contains(
+        '| 2026-12-08 | 19:05–19:42 | 跑步 | 37 分钟 | 328 | 5.10 公里 | '
+        '每公里 7 分 15 秒 | 152 | 171 | Apple Watch |',
+      ),
+    );
+    expect(read('索引.md'), contains('[健身](健身.md)（1 天，体能训练 1 次）'));
+    // 健康数据.md 照旧。
+    expect(read('健康数据.md'), contains('| 2026-12-11 |  | 637 |'));
+  });
+
   test('再次导出到同一目录：只补新原件、内容没变的文档不重写、清理不再有的，用户的文件不碰', () async {
     final photo = await importImage('a.jpg');
     Future<RecordRow> meal(String date, String desc, {List<String>? photos}) =>

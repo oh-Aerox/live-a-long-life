@@ -135,6 +135,31 @@ void main() {
     });
   });
 
+  group('健身指标的来源挑选', () {
+    test('锻炼、站立：按来源分别求和，取合计最大的来源', () {
+      expect(
+          maxSourceTotal(const [
+            SourcedValue('watch', 30),
+            SourcedValue('watch', 25),
+            SourcedValue('phone', 40),
+          ]),
+          55);
+      expect(maxSourceTotal(const []), isNull);
+    });
+
+    test('训练心率：只用样本最多的来源，算平均和最高', () {
+      final hr = workoutHeartRate(const [
+        SourcedValue('watch', 140),
+        SourcedValue('watch', 150),
+        SourcedValue('watch', 172),
+        SourcedValue('other', 90),
+      ])!;
+      expect(hr.avg, closeTo(154, 0.01));
+      expect(hr.max, 172);
+      expect(workoutHeartRate(const []), isNull);
+    });
+  });
+
   group('HealthService 同步（假端口）', () {
     late TestEnv env;
     late HealthRepository repo;
@@ -255,7 +280,7 @@ void main() {
 
     test('活动能量：升级后第一次同步从最早一天起重算旧值，之后只读增量窗口',
         () async {
-      final old = DateTime.now().subtract(const Duration(days: 60));
+      final old = DateTime(2026, 8, 15); // 早于健身数据回补起点
       final oldDate =
           '${old.year}-${old.month.toString().padLeft(2, '0')}-${old.day.toString().padLeft(2, '0')}';
       // 旧版本按来源名取单一来源求和写下的偏低值。
@@ -284,6 +309,74 @@ void main() {
       expect(port.energyDays.length, lessThanOrEqualTo(4));
     });
 
+    test('健身数据：第一次同步从 2026-09-01 回补，写入健身指标和训练心率；之后照常增量',
+        () async {
+      final start = DateTime.now().subtract(const Duration(days: 1));
+      final port = _FakePort(
+        samples: [
+          HealthSampleInput(
+            platformUuid: 'w1',
+            sampleType: HealthSampleType.workout,
+            startUtcMs: start.millisecondsSinceEpoch,
+            endUtcMs:
+                start.add(const Duration(minutes: 30)).millisecondsSinceEpoch,
+            tz: 'Asia/Shanghai',
+            workoutType: 'RUNNING',
+            sourceName: 'Apple Watch',
+          ),
+        ],
+        energy: 500,
+        fitness: {
+          HealthMetric.exerciseMinutes: 42,
+          HealthMetric.restingHeartRate: 58,
+        },
+        heart: const [SourcedValue('watch', 150), SourcedValue('watch', 160)],
+        steps: null,
+      );
+      final service = serviceWith(port);
+      await service.syncNow();
+
+      expect(port.fetchStarts.single, HealthService.backfillStart);
+      expect(port.energyDays.first, HealthService.backfillStart);
+      expect(await settings.get(HealthService.backfillKey), isTrue);
+      expect(service.backfilling.value, isFalse);
+      expect(
+          (await repo.dailyValue('2026-09-01', HealthMetric.exerciseMinutes))!
+              .value,
+          42);
+      final w = (await env.db.select(env.db.healthSamples).get()).single;
+      expect(w.avgHeartRate, 155);
+      expect(w.maxHeartRate, 160);
+      final day = DateTime.now();
+      final data = await service.dayData(HealthService.localDateOf(day));
+      expect(data.fitness[HealthMetric.restingHeartRate], 58);
+
+      port.fetchStarts.clear();
+      await service.syncNow();
+      expect(port.fetchStarts.single.isAfter(HealthService.backfillStart),
+          isTrue);
+    });
+
+    test('关掉 fitness 时不读健身指标和训练心率', () async {
+      await settings.set('healthkit_enabled_types',
+          ['sleep', 'steps', 'workout', 'active_energy']);
+      final port = _FakePort(samples: [], energy: 300, steps: null);
+      await serviceWith(port).syncNow();
+      expect(
+          port.requestedMetrics
+              .every((m) => m.length == 1 && m.contains(HealthMetric.activeEnergyKcal)),
+          isTrue);
+    });
+
+    test('回补中途失败：不置完成，下次重来', () async {
+      final port = _FakePort(samples: [], steps: null)
+        ..fetchError = Exception('boom');
+      final service = serviceWith(port);
+      await expectLater(service.syncNow(), throwsException);
+      expect(await settings.get(HealthService.backfillKey), isNot(isTrue));
+      expect(service.backfilling.value, isFalse);
+    });
+
     test('同步进行中再次调用共用同一次', () async {
       final service =
           serviceWith(_FakePort(samples: [], steps: 100));
@@ -299,16 +392,34 @@ void main() {
 }
 
 class _FakePort implements HealthPort {
-  _FakePort({required this.samples, this.energy, required this.steps});
+  _FakePort({
+    required this.samples,
+    this.energy,
+    this.fitness = const {},
+    this.heart = const [],
+    required this.steps,
+  });
 
   final List<HealthSampleInput> samples;
 
   /// 每天返回的活动能量（统计查询的结果）；null 表示读不到。
   final double? energy;
+
+  /// 每天返回的健身指标。
+  final Map<HealthMetric, double> fitness;
+
+  /// 任意时段返回的心率样本。
+  final List<SourcedValue> heart;
   final int? steps;
 
-  /// 读过活动能量的日期（本地零点），用来核对读取范围。
+  /// 读过按天指标的日期（本地零点），用来核对读取范围。
   final energyDays = <DateTime>[];
+
+  /// 每次 dailyStats 请求的指标。
+  final requestedMetrics = <Set<HealthMetric>>[];
+
+  /// fetch 的起点。
+  final fetchStarts = <DateTime>[];
 
   int authChecks = 0;
   Object? fetchError;
@@ -322,14 +433,26 @@ class _FakePort implements HealthPort {
   @override
   Future<HealthFetchResult> fetch(DateTime start, DateTime end) async {
     if (fetchError != null) throw fetchError!;
+    fetchStarts.add(start);
     return HealthFetchResult(samples: samples);
   }
 
   @override
-  Future<double?> activeEnergy(DateTime start, DateTime end) async {
-    energyDays.add(start);
-    return energy;
+  Future<Map<HealthMetric, double>> dailyStats(
+      DateTime dayStart, DateTime dayEnd, Set<HealthMetric> metrics) async {
+    energyDays.add(dayStart);
+    requestedMetrics.add(metrics);
+    return {
+      if (energy != null && metrics.contains(HealthMetric.activeEnergyKcal))
+        HealthMetric.activeEnergyKcal: energy!,
+      for (final e in fitness.entries)
+        if (metrics.contains(e.key)) e.key: e.value,
+    };
   }
+
+  @override
+  Future<List<SourcedValue>> heartRates(DateTime start, DateTime end) async =>
+      heart;
 
   @override
   Future<int?> totalSteps(DateTime start, DateTime end) async => steps;

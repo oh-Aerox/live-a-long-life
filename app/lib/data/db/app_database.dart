@@ -43,7 +43,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
   @override
-  int get schemaVersion => 19;
+  int get schemaVersion => 20;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -137,6 +137,13 @@ class AppDatabase extends _$AppDatabase {
             // 检验索引加标准名（D-49）。派生表，删了重建，启动时整表重算。
             await m.deleteTable(labResults.actualTableName);
             await m.createTable(labResults);
+          }
+          if (from < 20) {
+            // 体能训练的平均、最高心率（plan-fitness §3.2）。旧行为空，回补时填上。
+            await _addColumnIfMissing(
+                m, healthSamples, healthSamples.avgHeartRate);
+            await _addColumnIfMissing(
+                m, healthSamples, healthSamples.maxHeartRate);
           }
         },
         beforeOpen: (details) async {

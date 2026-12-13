@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:drift/drift.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:timezone/data/latest.dart' as tzdata;
+import 'package:timezone/timezone.dart' as tz;
 
 import '../data/condition_entry.dart';
 import '../data/data_profile.dart';
@@ -59,6 +61,7 @@ class MarkdownExportResult {
 /// - `病例夹/`、`体检/`：每份医疗文件一个文件（检验结果、文字内容、用药）
 /// - `身体状况.md`、`检验指标.md`：长期状况与近期疾病、各项目历次结果
 /// - `健康数据.md`：设备的步数、活动能量、睡眠、体能训练，按天
+/// - `健身.md`：每日活动（锻炼、站立、距离、静息能量与心率）和体能训练详情
 /// - `周报/`：每份周报一个文件
 /// - `附件/`：引用到的原件，文档里用相对链接
 ///
@@ -166,12 +169,20 @@ class MarkdownExportService {
     if (medical.isNotEmpty) index.addAll(['## 医疗', '', ...medical, '']);
 
     final health = await _healthFile();
+    final fitness = await _fitnessFile();
     final weekly = await _weeklyReports();
-    if (health != null || weekly.isNotEmpty) {
+    if (health != null || fitness != null || weekly.isNotEmpty) {
       index.addAll(['## 健康数据与周报', '']);
       if (health != null) {
         await _write('健康数据.md', health.$1);
         index.add('- [健康数据](${_link('健康数据.md')})（${health.$2} 天）');
+      }
+      if (fitness != null) {
+        await _write('健身.md', fitness.$1);
+        index.add(
+          '- [健身](${_link('健身.md')})（${fitness.$2} 天，'
+          '体能训练 ${fitness.$3} 次）',
+        );
       }
       index.addAll(weekly);
       index.add('');
@@ -728,9 +739,7 @@ class MarkdownExportService {
   // ---- 健康数据与周报 ----
 
   Future<(String, int)?> _healthFile() async {
-    final daily = await (_db.select(
-      _db.healthDaily,
-    )..where((t) => t.deletedAt.isNull())).get();
+    final daily = await _dailyRows();
     final samples = await (_db.select(
       _db.healthSamples,
     )..where((t) => t.deletedAt.isNull() & t.removedInSourceAt.isNull())).get();
@@ -743,6 +752,7 @@ class MarkdownExportService {
           steps[d.localDate] = d.value;
         case HealthMetric.activeEnergyKcal:
           energy[d.localDate] = d.value;
+        default: // 其余指标在 健身.md
       }
     }
     final sleep = <String, SleepSegment>{};
@@ -791,6 +801,114 @@ class MarkdownExportService {
     }
     out.add('');
     return (out.join('\n'), dates.length);
+  }
+
+  /// 按天指标的全部行。只读认识的指标：手机升级后可能同步来新指标，
+  /// 不能让整份导出失败（plan-fitness §3.3）。
+  Future<List<HealthDailyData>> _dailyRows() =>
+      (_db.select(_db.healthDaily)..where(
+            (t) =>
+                t.deletedAt.isNull() & t.metric.isInValues(HealthMetric.values),
+          ))
+          .get();
+
+  /// `健身.md`：每日活动和体能训练详情。没有任何健身数据时为 null。
+  /// 返回（内容、有每日活动的天数、体能训练次数）。
+  Future<(String, int, int)?> _fitnessFile() async {
+    const columns = [
+      HealthMetric.activeEnergyKcal,
+      HealthMetric.exerciseMinutes,
+      HealthMetric.standMinutes,
+      HealthMetric.distanceWalkingRunningM,
+      HealthMetric.basalEnergyKcal,
+      HealthMetric.restingHeartRate,
+    ];
+    final byDate = <String, Map<HealthMetric, double>>{};
+    for (final d in await _dailyRows()) {
+      if (!columns.contains(d.metric)) continue;
+      (byDate[d.localDate] ??= {})[d.metric] = d.value;
+    }
+    // 只有活动能量的天（升级前就有）也算，表格里其他列留空。
+    final dates = byDate.keys.toList()..sort((a, b) => b.compareTo(a));
+    final workouts =
+        await (_db.select(_db.healthSamples)
+              ..where(
+                (t) =>
+                    t.deletedAt.isNull() &
+                    t.removedInSourceAt.isNull() &
+                    t.sampleType.equalsValue(HealthSampleType.workout),
+              )
+              ..orderBy([(t) => OrderingTerm.desc(t.startUtc)]))
+            .get();
+    final hasFitness = byDate.values.any(
+      (m) => m.keys.any((k) => k != HealthMetric.activeEnergyKcal),
+    );
+    if (!hasFitness && workouts.isEmpty) return null;
+
+    String num(double? v, [int digits = 0]) =>
+        v == null ? '' : v.toStringAsFixed(digits);
+    final out = <String>[
+      '# 健身',
+      '',
+      '来自手机读取的设备数据（苹果健康），按天从新到旧。空格表示那天没读到，'
+          '不代表是 0。',
+      '站立是站立分钟数，不是圆环上的站立小时数；圆环的目标值暂不读取。',
+      '',
+    ];
+    if (dates.isNotEmpty) {
+      out.addAll([
+        '## 每日活动',
+        '',
+        '| 日期 | 活动能量（千卡） | 锻炼（分钟） | 站立（分钟） | 步行跑步距离（公里） | 静息能量（千卡） | 静息心率 |',
+        '|---|---|---|---|---|---|---|',
+        for (final d in dates)
+          '| ${[d, num(byDate[d]![HealthMetric.activeEnergyKcal]), num(byDate[d]![HealthMetric.exerciseMinutes]), num(byDate[d]![HealthMetric.standMinutes]), num(byDate[d]![HealthMetric.distanceWalkingRunningM] == null ? null : byDate[d]![HealthMetric.distanceWalkingRunningM]! / 1000, 1), num(byDate[d]![HealthMetric.basalEnergyKcal]), num(byDate[d]![HealthMetric.restingHeartRate])].join(' | ')} |',
+        '',
+      ]);
+    }
+    if (workouts.isNotEmpty) {
+      out.addAll([
+        '## 体能训练',
+        '',
+        '时间按训练时设备所在的时区。',
+        '',
+        '| 日期 | 时间 | 类型 | 时长 | 能量（千卡） | 距离 | 配速 | 平均心率 | 最高心率 | 来源 |',
+        '|---|---|---|---|---|---|---|---|---|---|',
+      ]);
+      for (final w in workouts) {
+        final start = _inZone(w.startUtc, w.tz);
+        final end = _inZone(w.endUtc, w.tz);
+        String hm(DateTime t) =>
+            '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+        final durationMs = w.endUtc - w.startUtc;
+        final distance = w.distanceM == null || w.distanceM! <= 0
+            ? ''
+            : '${(w.distanceM! / 1000).toStringAsFixed(2)} 公里';
+        out.add(
+          '| ${['${start.year}-${start.month.toString().padLeft(2, '0')}-${start.day.toString().padLeft(2, '0')}', '${hm(start)}–${hm(end)}', _cell(workoutLabel(w.workoutType)), '${(durationMs / 60000).round()} 分钟', num(w.energyKcal), distance, workoutPace(w.workoutType, w.distanceM, durationMs) ?? '', num(w.avgHeartRate), num(w.maxHeartRate), _cell(w.sourceName)].join(' | ')} |',
+        );
+      }
+      out.add('');
+    }
+    return (out.join('\n'), dates.length, workouts.length);
+  }
+
+  static bool _tzReady = false;
+
+  /// 把 UTC 时刻换成样本记录的时区里的时间；时区名认不出时用本机时区。
+  static DateTime _inZone(int utcMs, String zone) {
+    try {
+      if (!_tzReady) {
+        tzdata.initializeTimeZones();
+        _tzReady = true;
+      }
+      return tz.TZDateTime.fromMillisecondsSinceEpoch(
+        tz.getLocation(zone),
+        utcMs,
+      );
+    } catch (_) {
+      return DateTime.fromMillisecondsSinceEpoch(utcMs).toLocal();
+    }
   }
 
   static String _sleepText(SleepSegment? s) {

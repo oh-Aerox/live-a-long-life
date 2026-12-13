@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:health/health.dart';
 
 import '../data/db/app_database.dart';
@@ -17,6 +18,7 @@ class DeviceDayData {
     required this.workouts,
     required this.steps,
     required this.activeEnergyKcal,
+    this.fitness = const {},
   });
 
   final SleepSegment? sleep;
@@ -24,11 +26,16 @@ class DeviceDayData {
   final double? steps;
   final double? activeEnergyKcal;
 
+  /// 健身指标（锻炼分钟、站立分钟、步行跑步距离、静息能量、静息心率），
+  /// 只含读到的（plan-fitness）。
+  final Map<HealthMetric, double> fitness;
+
   bool get isEmpty =>
       sleep == null &&
       workouts.isEmpty &&
       steps == null &&
-      activeEnergyKcal == null;
+      activeEnergyKcal == null &&
+      fitness.isEmpty;
 }
 
 /// 活动能量原始点（安卓按来源取一个再求和时用，见 [activeEnergyOfPreferredSource]）。
@@ -71,6 +78,41 @@ double? activeEnergyOfPreferredSource(List<EnergyPoint> points) {
   return total;
 }
 
+/// 带来源的一个读数（锻炼分钟、站立时间、心率等按来源挑选时用）。
+class SourcedValue {
+  const SourcedValue(this.source, this.value);
+
+  final String source;
+  final double value;
+}
+
+/// 累计量（锻炼分钟、站立时间）的一天合计：按来源分别求和，取合计最大的
+/// 一个来源。这两项插件不支持统计查询，只能读原始样本；手表和手机可能重复
+/// 记录，直接全加会重复，按来源名挑又怕手表被改过名字，取最大的最稳妥
+/// （与咨询实时读取的做法一致，D-44）。没有读数时为 null。
+double? maxSourceTotal(List<SourcedValue> values) {
+  if (values.isEmpty) return null;
+  final bySource = <String, double>{};
+  for (final v in values) {
+    bySource[v.source] = (bySource[v.source] ?? 0) + v.value;
+  }
+  return bySource.values.reduce((a, b) => a > b ? a : b);
+}
+
+/// 一次体能训练的平均、最高心率：只用样本最多的那个来源（训练时戴的
+/// 手表每几秒记一次，其他来源零星几条，混在一起会拉偏平均值）。
+/// 没有心率样本时为 null，不写 0（D-11）。
+({double avg, double max})? workoutHeartRate(List<SourcedValue> points) {
+  if (points.isEmpty) return null;
+  final bySource = <String, List<double>>{};
+  for (final p in points) {
+    (bySource[p.source] ??= []).add(p.value);
+  }
+  final best = bySource.values.reduce((a, b) => b.length > a.length ? b : a);
+  final sum = best.reduce((a, b) => a + b);
+  return (avg: sum / best.length, max: best.reduce((a, b) => a > b ? a : b));
+}
+
 /// 对 health 插件的最小抽象，测试用假实现替换。
 ///
 /// health 插件的限制（docs/development.md §4.1）：health 插件不支持 HKAnchoredObjectQuery，
@@ -86,8 +128,13 @@ abstract class HealthPort {
   Future<HealthFetchResult> fetch(DateTime start, DateTime end);
   Future<int?> totalSteps(DateTime start, DateTime end);
 
-  /// [start, end) 内的活动能量合计（千卡）；读不到为 null，不是 0（D-11）。
-  Future<double?> activeEnergy(DateTime start, DateTime end);
+  /// 一天（[dayStart, dayEnd)）的按天指标（不含步数）。只读 [metrics] 里的；
+  /// 读不到的指标不出现在结果里，不是 0（D-11）。
+  Future<Map<HealthMetric, double>> dailyStats(
+      DateTime dayStart, DateTime dayEnd, Set<HealthMetric> metrics);
+
+  /// [start, end] 内的心率样本（次/分），给体能训练算平均和最高心率。
+  Future<List<SourcedValue>> heartRates(DateTime start, DateTime end);
 }
 
 /// health 插件：iOS 读 HealthKit，安卓读 Health Connect（plan-android AN-M5）。
@@ -110,7 +157,28 @@ class HealthKitPort implements HealthPort {
     HealthDataType.WORKOUT,
     HealthDataType.STEPS,
     HealthDataType.ACTIVE_ENERGY_BURNED,
+    // 健身指标（plan-fitness）：按天读，不读原始样本入库。
+    HealthDataType.EXERCISE_TIME,
+    HealthDataType.APPLE_STAND_TIME,
+    HealthDataType.DISTANCE_WALKING_RUNNING,
+    HealthDataType.BASAL_ENERGY_BURNED,
+    HealthDataType.RESTING_HEART_RATE,
+    HealthDataType.HEART_RATE,
   ];
+
+  /// iOS 上用统计查询按天读的指标（插件的区间查询支持这些类型）。
+  static const _statTypes = {
+    HealthMetric.activeEnergyKcal: HealthDataType.ACTIVE_ENERGY_BURNED,
+    HealthMetric.distanceWalkingRunningM: HealthDataType.DISTANCE_WALKING_RUNNING,
+    HealthMetric.basalEnergyKcal: HealthDataType.BASAL_ENERGY_BURNED,
+    HealthMetric.restingHeartRate: HealthDataType.RESTING_HEART_RATE,
+  };
+
+  /// 插件的区间查询不支持锻炼时间和站立时间，读原始样本按来源求和。
+  static const _sampleSumTypes = {
+    HealthMetric.exerciseMinutes: HealthDataType.EXERCISE_TIME,
+    HealthMetric.standMinutes: HealthDataType.APPLE_STAND_TIME,
+  };
 
   /// Health Connect 没有"在床"类型，睡眠会话（SleepSessionRecord）是整段
   /// 从入睡到起床，按在床处理；阶段各自对应（D-11：在床不计入睡眠时长）。
@@ -173,12 +241,8 @@ class HealthKitPort implements HealthPort {
   Future<HealthFetchResult> fetch(DateTime start, DateTime end) async {
     await _ensureConfigured();
     final points = await _health.getHealthDataFromTypes(
-      // 步数和活动能量按天另行读取（统计查询），不读原始样本。
-      types: _types
-          .where((t) =>
-              t != HealthDataType.STEPS &&
-              t != HealthDataType.ACTIVE_ENERGY_BURNED)
-          .toList(),
+      // 只读睡眠和体能训练；步数、活动能量等按天另行读取（dailyStats）。
+      types: _types.where(_isSampleType).toList(),
       startTime: start,
       endTime: end,
     );
@@ -196,21 +260,39 @@ class HealthKitPort implements HealthPort {
     return _health.getTotalStepsInInterval(start, end);
   }
 
-  /// iOS：HKStatisticsCollectionQuery + cumulativeSum，整个区间作为一个分桶，
-  /// 由系统按"健康"App 的数据来源优先级去重，与"健康"App 显示的值同一口径
-  /// （D-11）。不能自己按来源名挑一个来源求和：手表改过名字、或一天里多个
-  /// 来源各记一段时，会丢掉大部分能量（development.md §5 曾记录的 bug）。
-  /// 安卓：插件的区间查询未经真机验证，仍读原始点按来源取一个求和。
+  static bool _isSampleType(HealthDataType t) => switch (t) {
+        HealthDataType.WORKOUT ||
+        HealthDataType.SLEEP_IN_BED ||
+        HealthDataType.SLEEP_SESSION ||
+        HealthDataType.SLEEP_ASLEEP ||
+        HealthDataType.SLEEP_AWAKE ||
+        HealthDataType.SLEEP_DEEP ||
+        HealthDataType.SLEEP_REM ||
+        HealthDataType.SLEEP_LIGHT =>
+          true,
+        _ => false,
+      };
+
+  /// iOS：活动能量、步行跑步距离、静息能量、静息心率用统计查询
+  /// （HKStatisticsCollectionQuery，累计量求和、离散量取平均），整天作为
+  /// 一个分桶，由系统按"健康"App 的来源优先级去重，与"健康"App 显示的值
+  /// 同一口径（D-11）。不能自己按来源名挑一个来源求和：手表改过名字、或
+  /// 一天里多个来源各记一段时，会丢掉大部分能量。锻炼分钟、站立时间插件
+  /// 不支持统计查询，读原始样本取合计最大的来源（[maxSourceTotal]）。
+  /// 安卓：插件的区间查询未经真机验证，只读活动能量，按来源取一个求和。
   @override
-  Future<double?> activeEnergy(DateTime start, DateTime end) async {
+  Future<Map<HealthMetric, double>> dailyStats(
+      DateTime dayStart, DateTime dayEnd, Set<HealthMetric> metrics) async {
     await _ensureConfigured();
+    final out = <HealthMetric, double>{};
     if (Platform.isAndroid) {
+      if (!metrics.contains(HealthMetric.activeEnergyKcal)) return out;
       final points = await _health.getHealthDataFromTypes(
         types: const [HealthDataType.ACTIVE_ENERGY_BURNED],
-        startTime: start,
-        endTime: end,
+        startTime: dayStart,
+        endTime: dayEnd,
       );
-      return activeEnergyOfPreferredSource([
+      final kcal = activeEnergyOfPreferredSource([
         for (final dp in points)
           if (dp.value case final NumericHealthValue v)
             EnergyPoint(
@@ -220,20 +302,61 @@ class HealthKitPort implements HealthPort {
               sourceName: dp.sourceName,
             ),
       ]);
+      if (kcal != null) out[HealthMetric.activeEnergyKcal] = kcal;
+      return out;
     }
-    final points = await _health.getHealthIntervalDataFromTypes(
-      startDate: start,
-      endDate: end,
-      types: const [HealthDataType.ACTIVE_ENERGY_BURNED],
-      interval: end.difference(start).inSeconds,
-    );
-    double? total;
-    for (final dp in points) {
-      if (dp.value case final NumericHealthValue v) {
-        total = (total ?? 0) + v.numericValue.toDouble();
+    for (final MapEntry(key: metric, value: type) in _statTypes.entries) {
+      if (!metrics.contains(metric)) continue;
+      final points = await _health.getHealthIntervalDataFromTypes(
+        startDate: dayStart,
+        endDate: dayEnd,
+        types: [type],
+        interval: dayEnd.difference(dayStart).inSeconds,
+      );
+      double? value;
+      for (final dp in points) {
+        if (dp.value case final NumericHealthValue v) {
+          value = (value ?? 0) + v.numericValue.toDouble();
+        }
       }
+      if (value != null) out[metric] = value;
     }
-    return total;
+    for (final MapEntry(key: metric, value: type) in _sampleSumTypes.entries) {
+      if (!metrics.contains(metric)) continue;
+      final points = await _health.getHealthDataFromTypes(
+        types: [type],
+        startTime: dayStart,
+        endTime: dayEnd,
+      );
+      var total = maxSourceTotal([
+        for (final dp in points)
+          if (dp.value case final NumericHealthValue v)
+            SourcedValue(dp.sourceId, v.numericValue.toDouble()),
+      ]);
+      // 站立时间插件按秒返回。
+      if (total != null && type == HealthDataType.APPLE_STAND_TIME) {
+        total /= 60;
+      }
+      if (total != null) out[metric] = total;
+    }
+    return out;
+  }
+
+  /// 安卓暂不读心率（没有申请这项权限），返回空。
+  @override
+  Future<List<SourcedValue>> heartRates(DateTime start, DateTime end) async {
+    if (Platform.isAndroid) return const [];
+    await _ensureConfigured();
+    final points = await _health.getHealthDataFromTypes(
+      types: const [HealthDataType.HEART_RATE],
+      startTime: start,
+      endTime: end,
+    );
+    return [
+      for (final dp in points)
+        if (dp.value case final NumericHealthValue v)
+          SourcedValue(dp.sourceId, v.numericValue.toDouble()),
+    ];
   }
 
   HealthSampleInput? _toSampleInput(HealthDataPoint dp) {
@@ -303,6 +426,23 @@ class HealthService {
   /// 把已有的活动能量从最早一天起用统计查询重算一遍，成功后置为 true。
   static const energyRecalcKey = 'health_active_energy_recalc_done';
 
+  /// 健身数据一次性回补（plan-fitness §4）：没完成时从 [backfillStart] 起
+  /// 重读全部数据，成功后置为 true。以后要再往前补时换新键，不复用这个。
+  static const backfillKey = 'health_fitness_backfill_done';
+  static final backfillStart = DateTime(2026, 9, 1);
+
+  /// `healthkit_enabled_types` 里 `fitness` 一项控制的按天指标（另含训练心率）。
+  static const fitnessMetrics = {
+    HealthMetric.exerciseMinutes,
+    HealthMetric.standMinutes,
+    HealthMetric.distanceWalkingRunningM,
+    HealthMetric.basalEnergyKcal,
+    HealthMetric.restingHeartRate,
+  };
+
+  /// 正在回补时为 true，设置页据此显示"正在读取 9 月 1 日以来的数据"。
+  final backfilling = ValueNotifier(false);
+
   Future<bool> requestAuthorization() => _port.requestAuthorization();
 
   Future<int>? _running;
@@ -332,15 +472,27 @@ class HealthService {
     final now = DateTime.now();
     final lastMs = await _settings.get(lastSyncKey) as int?;
     // 首次读近 30 天；之后从上次同步往前多读 2 天，UUID 去重。
-    final start = lastMs == null
+    var start = lastMs == null
         ? now.subtract(const Duration(days: 30))
         : DateTime.fromMillisecondsSinceEpoch(lastMs)
             .subtract(const Duration(days: 2));
+    // 健身数据一次性回补（plan-fitness §4）：从回补起点重读全部数据。
+    final backfillDone = await _settings.get(backfillKey) as bool? ?? false;
+    if (!backfillDone && start.isAfter(backfillStart)) start = backfillStart;
+    backfilling.value = !backfillDone;
+    try {
+      return await _syncFrom(start, now);
+    } finally {
+      backfilling.value = false;
+    }
+  }
 
+  Future<int> _syncFrom(DateTime start, DateTime now) async {
     final enabled =
         ((await _settings.get('healthkit_enabled_types') as List?) ??
-                ['sleep', 'steps', 'workout', 'active_energy'])
+                SettingsRepository.defaults['healthkit_enabled_types']! as List)
             .cast<String>();
+    final fitness = enabled.contains('fitness');
 
     final result = await _port.fetch(start, now);
     final inputs = result.samples.where((s) {
@@ -351,61 +503,85 @@ class HealthService {
     }).toList();
     final inserted = await _repo.upsertSamples(inputs);
 
-    final firstDay = DateTime(start.year, start.month, start.day);
-    // 按天聚合：窗口内逐天写入（同一天重复读取覆盖，schema §2.6）。
-    for (var day = firstDay;
-        !day.isAfter(now);
-        day = day.add(const Duration(days: 1))) {
-      final dayEnd = day.add(const Duration(days: 1));
-      final localDate = _localDate(day);
-      if (enabled.contains('steps')) {
-        final steps = await _port.totalSteps(day, dayEnd);
-        if (steps != null) {
-          await _repo.upsertDaily(
-            localDate: localDate,
-            aggTz: _tz,
-            intervalStartUtcMs: day.toUtc().millisecondsSinceEpoch,
-            intervalEndUtcMs: dayEnd.toUtc().millisecondsSinceEpoch,
-            metric: HealthMetric.steps,
-            value: steps.toDouble(),
-          );
-        }
+    final metrics = {
+      if (enabled.contains('active_energy')) HealthMetric.activeEnergyKcal,
+      if (fitness) ...fitnessMetrics,
+    };
+    var dailyStart = DateTime(start.year, start.month, start.day);
+    // 旧版本按来源名取单一来源求和，活动能量偏低；第一次用统计查询时把
+    // 已有的值从最早一天起重算覆盖。
+    final recalcDone = await _settings.get(energyRecalcKey) as bool? ?? false;
+    if (!recalcDone && metrics.contains(HealthMetric.activeEnergyKcal)) {
+      final earliest =
+          await _repo.earliestDailyDate(HealthMetric.activeEnergyKcal);
+      if (earliest != null) {
+        final d = DateTime.parse(earliest);
+        if (d.isBefore(dailyStart)) dailyStart = d;
       }
     }
 
-    if (enabled.contains('active_energy')) {
-      var energyStart = firstDay;
-      final recalcDone = await _settings.get(energyRecalcKey) as bool? ?? false;
-      if (!recalcDone) {
-        final earliest =
-            await _repo.earliestDailyDate(HealthMetric.activeEnergyKcal);
-        if (earliest != null) {
-          final d = DateTime.parse(earliest);
-          if (d.isBefore(energyStart)) energyStart = d;
-        }
-      }
-      for (var day = energyStart;
-          !day.isAfter(now);
-          day = day.add(const Duration(days: 1))) {
-        final dayEnd = day.add(const Duration(days: 1));
-        final kcal = await _port.activeEnergy(day, dayEnd);
-        if (kcal != null) {
-          await _repo.upsertDaily(
+    // 按天聚合：逐天写入（同一天重复读取覆盖，schema §2.6）。
+    for (var day = dailyStart;
+        !day.isAfter(now);
+        day = day.add(const Duration(days: 1))) {
+      final dayEnd = day.add(const Duration(days: 1));
+      Future<void> write(HealthMetric metric, double value) =>
+          _repo.upsertDaily(
             localDate: _localDate(day),
             aggTz: _tz,
             intervalStartUtcMs: day.toUtc().millisecondsSinceEpoch,
             intervalEndUtcMs: dayEnd.toUtc().millisecondsSinceEpoch,
-            metric: HealthMetric.activeEnergyKcal,
-            value: kcal,
+            metric: metric,
+            value: value,
           );
+      if (enabled.contains('steps')) {
+        final steps = await _port.totalSteps(day, dayEnd);
+        if (steps != null) await write(HealthMetric.steps, steps.toDouble());
+      }
+      if (metrics.isNotEmpty) {
+        final stats = await _port.dailyStats(day, dayEnd, metrics);
+        for (final e in stats.entries) {
+          await write(e.key, e.value);
         }
       }
-      if (!recalcDone) await _settings.set(energyRecalcKey, true);
     }
 
+    if (fitness && enabled.contains('workout')) {
+      await _fillWorkoutHeartRates(start, now);
+    }
+
+    if (metrics.contains(HealthMetric.activeEnergyKcal) && !recalcDone) {
+      await _settings.set(energyRecalcKey, true);
+    }
+    await _settings.set(backfillKey, true);
     await _settings.set(lastSyncKey, now.millisecondsSinceEpoch);
     return inserted;
   }
+
+  /// 给时间窗内还没有心率的体能训练补上平均、最高心率（plan-fitness §2.2）。
+  /// 一次训练读失败只记日志，不影响其他数据；训练时段内没有心率样本的
+  /// 留空，下次同步窗口内再试。
+  Future<void> _fillWorkoutHeartRates(DateTime start, DateTime now) async {
+    final workouts = await _repo.workoutsWithoutHeartRate(
+      startUtcMs: start.millisecondsSinceEpoch,
+      endUtcMs: now.millisecondsSinceEpoch,
+    );
+    for (final w in workouts) {
+      try {
+        final hr = workoutHeartRate(await _port.heartRates(
+          DateTime.fromMillisecondsSinceEpoch(w.startUtc),
+          DateTime.fromMillisecondsSinceEpoch(w.endUtc),
+        ));
+        if (hr != null) {
+          await _repo.updateWorkoutHeartRate(w.id, avg: hr.avg, max: hr.max);
+        }
+      } catch (e, st) {
+        AppLog.I.e('health', '读取体能训练心率失败', e, st);
+      }
+    }
+  }
+
+  static String localDateOf(DateTime day) => _localDate(day);
 
   static String _localDate(DateTime day) =>
       '${day.year}-${day.month.toString().padLeft(2, '0')}-${day.day.toString().padLeft(2, '0')}';
@@ -438,6 +614,11 @@ class HealthService {
       activeEnergyKcal:
           (await _repo.dailyValue(localDate, HealthMetric.activeEnergyKcal))
               ?.value,
+      fitness: {
+        for (final m in fitnessMetrics)
+          if (await _repo.dailyValue(localDate, m) case final row?)
+            m: row.value,
+      },
     );
   }
 }

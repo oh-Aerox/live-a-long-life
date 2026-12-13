@@ -91,3 +91,29 @@ const _labels = {
   'wrestling': '摔跤',
   'yoga': '瑜伽',
 };
+
+/// 体能训练的配速（导出与展示用，不入库，plan-fitness §2.3）：
+/// 跑步、步行、徒步给"每公里 X 分 Y 秒"；骑行给"X 公里/小时"；游泳给
+/// "每百米 X 分 Y 秒"；其他类型、没有距离或时长时为 null。
+String? workoutPace(String? type, double? distanceM, int durationMs) {
+  if (type == null || distanceM == null || distanceM <= 0 || durationMs <= 0) {
+    return null;
+  }
+  final key = type.replaceAll('_', '').toLowerCase();
+  final seconds = durationMs / 1000;
+  String minSec(double s) {
+    final total = s.round();
+    return '${total ~/ 60} 分 ${total % 60} 秒';
+  }
+
+  if (key.startsWith('swimming')) {
+    return '每百米 ${minSec(seconds / (distanceM / 100))}';
+  }
+  if (key == 'biking' || key == 'cycling' || key == 'handcycling') {
+    return '${(distanceM / 1000 / (seconds / 3600)).toStringAsFixed(1)} 公里/小时';
+  }
+  if (key.startsWith('running') || key == 'walking' || key == 'hiking') {
+    return '每公里 ${minSec(seconds / (distanceM / 1000))}';
+  }
+  return null;
+}
