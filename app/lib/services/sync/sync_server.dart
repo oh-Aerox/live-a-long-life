@@ -10,6 +10,7 @@ import '../../data/repositories/peer_repository.dart';
 import '../../data/repositories/record_repository.dart';
 import '../key_store.dart';
 import 'secure_channel.dart';
+import 'sync_protocol.dart';
 
 /// 同步范围内允许回灌的表（schema §7.4 手机 → Mac），防注入白名单。
 const syncedTables = [
@@ -44,6 +45,23 @@ class PendingRebuild {
   final String displayName;
   final String generation;
   final DateTime detectedAt;
+}
+
+/// 同步格式和电脑不一致、暂停接收的手机（D-54）。
+class VersionMismatch {
+  VersionMismatch({
+    required this.peerDeviceId,
+    required this.displayName,
+    required this.peerProtocol,
+  });
+
+  final String peerDeviceId;
+  final String displayName;
+  final int peerProtocol;
+
+  /// 显示在电脑上的说明。
+  String get message => '「$displayName」：'
+      '${versionMismatchMessage(peerProtocol: peerProtocol, localIsPhone: false)}';
 }
 
 /// 默认监听端口。固定下来手机才能在 Mac 重启后按原地址重连；
@@ -175,6 +193,15 @@ class SyncServer {
         }
         channel = pending;
         final (peerId, payload) = await channel.open(envelope);
+        final theirs = peerProtocolOf(payload);
+        if (theirs != syncProtocolVersion) {
+          _reject(
+              request,
+              HttpStatus.forbidden,
+              '手机端和电脑端版本不一致（同步格式：手机 $theirs，电脑 '
+              '$syncProtocolVersion），请把两端升级到同一版本后再配对');
+          return;
+        }
         await _peers.pair(
           peerDeviceId: peerId,
           displayName: payload['name'] as String? ?? peerId,
@@ -185,7 +212,11 @@ class SyncServer {
         _channels[peerId] = channel;
         _pendingPairing = null; // 密钥一次配对即绑定
         onPaired?.call();
-        response = {'device_id': deviceId, 'name': displayName};
+        response = {
+          'device_id': deviceId,
+          'name': displayName,
+          'protocol': syncProtocolVersion,
+        };
       } else {
         final c = from == null ? null : await _channelFor(from);
         if (c == null) {
@@ -194,12 +225,22 @@ class SyncServer {
         }
         channel = c;
         final (peerId, payload) = await channel.open(envelope);
-        response = switch (request.uri.path) {
-          '/ping' => {'device_id': deviceId, 'ok': true},
-          '/changes' => await _applyChange(peerId, payload),
-          '/blob' => await _storeBlob(payload),
-          '/blob_fetch' => await _serveBlob(payload),
-          _ => {'error': '未知端点'},
+        final theirs = peerProtocolOf(payload);
+        await _noteProtocol(peerId, theirs);
+        final mismatch = theirs != syncProtocolVersion;
+        response = {
+          ...switch (request.uri.path) {
+            '/ping' => {'device_id': deviceId, 'ok': true},
+            // 格式不一致时不收数据（D-54）；取回原件只是文件，照常。
+            '/changes' || '/blob' when mismatch => {
+                'status': 'version_mismatch',
+              },
+            '/changes' => await _applyChange(peerId, payload),
+            '/blob' => await _storeBlob(payload),
+            '/blob_fetch' => await _serveBlob(payload),
+            _ => {'error': '未知端点'},
+          },
+          'protocol': syncProtocolVersion,
         };
         await _peers.updateLastSeen(
             peerId, request.connectionInfo?.remoteAddress.address ?? '');
@@ -275,6 +316,50 @@ class SyncServer {
     });
     onReplicaChanged?.call();
     return {'status': 'applied', 'seq': seq};
+  }
+
+  static const _mismatchKeyPrefix = 'sync_version_mismatch:';
+
+  /// 记下手机的同步协议版本：不一致时留一条待提示，一致了就清掉。
+  Future<void> _noteProtocol(String peerId, int theirs) async {
+    final key = '$_mismatchKeyPrefix$peerId';
+    final existing = await (_db.select(_db.settings)
+          ..where((t) => t.key.equals(key)))
+        .getSingleOrNull();
+    if (theirs == syncProtocolVersion) {
+      if (existing != null) {
+        await (_db.delete(_db.settings)..where((t) => t.key.equals(key)))
+            .go();
+        onReplicaChanged?.call();
+      }
+      return;
+    }
+    if (existing != null && jsonDecode(existing.value) == theirs) return;
+    await _db.into(_db.settings).insertOnConflictUpdate(
+          SettingsCompanion.insert(
+            key: key,
+            value: jsonEncode(theirs),
+            updatedAt: DateTime.now().toUtc().millisecondsSinceEpoch,
+          ),
+        );
+    onReplicaChanged?.call();
+  }
+
+  /// 同步格式和电脑不一致的手机（D-54）。
+  Future<List<VersionMismatch>> versionMismatches() async {
+    final rows = await (_db.select(_db.settings)
+          ..where((t) => t.key.like('$_mismatchKeyPrefix%')))
+        .get();
+    return [
+      for (final row in rows)
+        if (await _peers.active(row.key.substring(_mismatchKeyPrefix.length))
+            case final peer?)
+          VersionMismatch(
+            peerDeviceId: peer.peerDeviceId,
+            displayName: peer.displayName,
+            peerProtocol: (jsonDecode(row.value) as num).toInt(),
+          ),
+    ];
   }
 
   static const _rebuildKeyPrefix = 'sync_rebuild_pending:';

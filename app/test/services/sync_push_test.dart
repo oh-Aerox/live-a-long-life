@@ -17,6 +17,7 @@ import 'package:live_a_long_life/services/sync/secure_channel.dart';
 import 'package:live_a_long_life/services/sync/sync_client.dart';
 import 'package:live_a_long_life/services/sync/lan_discovery.dart';
 import 'package:live_a_long_life/services/sync/sync_server.dart';
+import 'package:live_a_long_life/services/sync/sync_protocol.dart';
 import 'package:live_a_long_life/services/sync/sync_service.dart';
 import 'package:path/path.dart' as p;
 
@@ -475,6 +476,112 @@ void main() {
     // 地址已更新：下次直接连上，不再查找。
     await withDiscovery.syncNow();
     expect(asked, hasLength(1));
+  });
+
+  group('同步协议版本检查（D-54）', () {
+    Future<void> sendOne() => phoneMessages.send(
+          clientMsgId: 'c-v',
+          role: MessageRole.user,
+          kind: MessageKind.text,
+          text: '版本检查',
+          sentTz: 'Asia/Shanghai',
+        );
+
+    Future<SecureChannel> macChannel() async => SecureChannel(
+        base64Decode((await KeyStore().read('sync_peer_mac-1'))!));
+
+    test('旧版手机（不带版本）推送：电脑不收，记下待提示；新版手机同步后提示消失',
+        () async {
+      await sendOne();
+      final mac = (await PeerRepository(phoneEnv.db).all()).single;
+      final channel = await macChannel();
+      final change =
+          (await phoneEnv.db.select(phoneEnv.db.changeLogs).get()).first;
+      final reply = await postEnvelope(
+        '127.0.0.1',
+        int.parse(mac.lastSeenAddr!.split(':').last),
+        '/changes',
+        await channel.seal({
+          'change': {
+            'generation': change.generation,
+            'seq': change.changeSeq,
+            'entity_type': change.entityType,
+            'entity_id': change.entityId,
+            'entity_version': change.entityVersion,
+            'op': 'upsert',
+            'payload': jsonDecode(change.payload),
+            'depends_on_blob': null,
+          },
+        }, senderDeviceId: 'test-device'),
+      );
+      final (_, opened) = await channel.open(reply);
+      expect(opened['status'], 'version_mismatch');
+      expect(opened['protocol'], syncProtocolVersion);
+      expect(await macEnv.db.select(macEnv.db.messages).get(), isEmpty);
+      final mismatches = await server.versionMismatches();
+      expect(mismatches.single.peerProtocol, 1);
+      expect(mismatches.single.message, contains('手机端版本较旧'));
+
+      // 手机升级后同步：照常收下，提示清掉。
+      final result = await sync.syncNow();
+      expect(result.error, isNull);
+      expect(await macEnv.db.select(macEnv.db.messages).get(), hasLength(1));
+      expect(await server.versionMismatches(), isEmpty);
+    });
+
+    test('电脑是旧版（响应不带版本）：手机一条都不发，提示升级电脑端', () async {
+      await sendOne();
+      final channel = await macChannel();
+      var changesSeen = 0;
+      final oldMac = await HttpServer.bind('127.0.0.1', 0);
+      oldMac.listen((req) async {
+        final body = await utf8.decoder.bind(req).join();
+        await channel.open((jsonDecode(body) as Map).cast<String, Object?>());
+        if (req.uri.path == '/changes') changesSeen++;
+        req.response.write(jsonEncode(await channel.seal(
+            {'device_id': 'mac-1', 'ok': true, 'status': 'applied'},
+            senderDeviceId: 'mac-1')));
+        await req.response.close();
+      });
+      addTearDown(() => oldMac.close(force: true));
+      await PeerRepository(phoneEnv.db)
+          .updateLastSeen('mac-1', '127.0.0.1:${oldMac.port}');
+
+      final result = await sync.syncNow();
+      expect(result.error, contains('电脑端版本较旧'));
+      expect(result.pending, greaterThan(0));
+      expect(changesSeen, 0);
+    });
+
+    test('版本不一致的手机不能配对', () async {
+      final info = await server.startPairing();
+      final channel = SecureChannel(info.key);
+      await expectLater(
+        postEnvelope(
+          '127.0.0.1',
+          info.port,
+          '/pair',
+          await channel.seal({'name': '旧手机'}, senderDeviceId: 'old-phone'),
+        ),
+        throwsA(isA<StateError>()
+            .having((e) => e.message, 'message', contains('版本不一致'))),
+      );
+    });
+
+    test('提示文字指向落后的一端', () {
+      expect(versionMismatchMessage(peerProtocol: 1, localIsPhone: true),
+          startsWith('电脑端版本较旧'));
+      expect(
+          versionMismatchMessage(
+              peerProtocol: syncProtocolVersion + 1, localIsPhone: true),
+          startsWith('手机端版本较旧'));
+      expect(versionMismatchMessage(peerProtocol: 1, localIsPhone: false),
+          startsWith('手机端版本较旧'));
+      expect(
+          versionMismatchMessage(
+              peerProtocol: syncProtocolVersion + 1, localIsPhone: false),
+          startsWith('电脑端版本较旧'));
+    });
   });
 
   test('候选地址排序：局域网地址优先，169.254 链路本地地址放最后', () {

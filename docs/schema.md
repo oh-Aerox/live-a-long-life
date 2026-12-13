@@ -619,6 +619,8 @@
 
 ## 7. 同步
 
+**同步协议版本（D-54）：** 每个请求和响应都带 `protocol`（`syncProtocolVersion`，没有这个字段的按 1 算），只在本章的同步格式不兼容时加 1。两端不一致时手机不发，电脑不收，`/changes`、`/blob` 回 `{"status": "version_mismatch", "protocol": 电脑的版本}`；电脑把不一致的手机记在设置键 `sync_version_mismatch:<手机设备 ID>`（值是手机的版本），收到一致的请求时删掉。
+
 ### 7.1 `peers` 已配对设备
 
 | 字段 | 说明 |

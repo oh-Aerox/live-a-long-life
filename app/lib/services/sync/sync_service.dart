@@ -12,6 +12,7 @@ import '../app_log.dart';
 import '../key_store.dart';
 import 'secure_channel.dart';
 import 'sync_client.dart';
+import 'sync_protocol.dart';
 
 /// 一次同步的结果。
 class SyncResult {
@@ -124,6 +125,20 @@ class SyncService {
     final host = addr.split(':').first;
     final port = int.parse(addr.split(':').last);
 
+    // 同步格式不一致时一条都不发（D-54）：旧版电脑写不进新列，会卡在某条。
+    try {
+      final pong = await _postSealed(channel, host, port, '/ping', {});
+      final theirs = peerProtocolOf(pong);
+      if (theirs != syncProtocolVersion) {
+        AppLog.I.w('sync',
+            '${peer.displayName} 同步协议 $theirs，本机 $syncProtocolVersion，暂停同步');
+        return await _fail(peer, generation,
+            versionMismatchMessage(peerProtocol: theirs, localIsPhone: true));
+      }
+    } on Exception catch (e) {
+      return await _fail(peer, generation, '连接失败：$e');
+    }
+
     final state = await _pushState(peer.peerDeviceId);
     var cursor = (state != null && state.generation == generation)
         ? state.ackedContiguousSeq
@@ -167,6 +182,15 @@ class SyncService {
             },
           });
           status = retry['status'];
+        }
+        if (status == 'version_mismatch') {
+          return await _fail(
+              peer,
+              generation,
+              versionMismatchMessage(
+                  peerProtocol: peerProtocolOf(reply), localIsPhone: true),
+              sent: sent,
+              pendingLeft: changes.length - sent);
         }
         if (status == 'generation_changed') {
           return await _fail(peer, generation,
@@ -304,7 +328,9 @@ class SyncService {
     String path,
     Map<String, Object?> body,
   ) async {
-    final envelope = await channel.seal(body, senderDeviceId: deviceId);
+    final envelope = await channel.seal(
+        {...body, 'protocol': syncProtocolVersion},
+        senderDeviceId: deviceId);
     final reply = await postEnvelope(host, port, path, envelope);
     final (_, opened) = await channel.open(reply);
     return opened;

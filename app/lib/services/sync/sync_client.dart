@@ -5,6 +5,7 @@ import '../../data/db/app_database.dart';
 import '../../data/repositories/peer_repository.dart';
 import '../key_store.dart';
 import 'secure_channel.dart';
+import 'sync_protocol.dart';
 
 /// 发送一个加密信封并取回响应信封（同步各端点共用）。
 Future<Map<String, Object?>> postEnvelope(
@@ -56,7 +57,9 @@ class SyncClient {
           host,
           info.port,
           '/pair',
-          await channel.seal({'name': displayName}, senderDeviceId: deviceId),
+          await channel.seal(
+              {'name': displayName, 'protocol': syncProtocolVersion},
+              senderDeviceId: deviceId),
         );
         final (peerId, payload) = await channel.open(reply);
         if (peerId != info.macDeviceId) {
@@ -88,7 +91,8 @@ class SyncClient {
         addr.split(':').first,
         int.parse(addr.split(':').last),
         '/ping',
-        await channel.seal({}, senderDeviceId: deviceId),
+        await channel.seal({'protocol': syncProtocolVersion},
+            senderDeviceId: deviceId),
       );
       await channel.open(reply);
       return true;

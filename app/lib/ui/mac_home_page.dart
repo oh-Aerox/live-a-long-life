@@ -45,6 +45,7 @@ class _MacHomePageState extends State<MacHomePage> {
 
   SyncState? _pullState;
   List<PendingRebuild> _pendingRebuilds = [];
+  List<VersionMismatch> _versionMismatches = [];
   AnalysisArtifact? _latestReport;
   BackupRun? _latestBackup;
   bool _backingUp = false;
@@ -167,7 +168,10 @@ class _MacHomePageState extends State<MacHomePage> {
     );
     final latestBackup = await widget.services.backupService.latest();
     final pendingRebuilds = await _server?.pendingRebuilds() ?? const [];
-    await const MacMenuBar().setStatus(await _menuBarStatus(pendingRebuilds));
+    final mismatches = await _server?.versionMismatches() ?? const [];
+    await const MacMenuBar().setStatus(
+      await _menuBarStatus(pendingRebuilds, mismatches),
+    );
     if (mounted) {
       setState(() {
         _messageCount = messages.where((m) => m.deletedAt == null).length;
@@ -177,6 +181,7 @@ class _MacHomePageState extends State<MacHomePage> {
         _latestReport = latestReport;
         _latestBackup = latestBackup;
         _pendingRebuilds = pendingRebuilds;
+        _versionMismatches = mismatches;
       });
     }
   }
@@ -295,8 +300,15 @@ class _MacHomePageState extends State<MacHomePage> {
     }
   }
 
-  /// 菜单栏第一行（P-34）：待重建优先，否则是最近一次收到同步的手机与时间。
-  Future<String> _menuBarStatus(List<PendingRebuild> pending) async {
+  /// 菜单栏第一行（P-34）：版本不一致、待重建优先，否则是最近一次收到
+  /// 同步的手机与时间。
+  Future<String> _menuBarStatus(
+    List<PendingRebuild> pending,
+    List<VersionMismatch> mismatches,
+  ) async {
+    if (mismatches.isNotEmpty) {
+      return '「${mismatches.first.displayName}」与电脑版本不一致，暂停同步';
+    }
     if (pending.isNotEmpty) {
       return '「${pending.first.displayName}」需要重建副本，打开窗口处理';
     }
@@ -451,6 +463,16 @@ class _MacHomePageState extends State<MacHomePage> {
                   Text('消息：$_messageCount 条'),
                   Text('记录：$_recordCount 条'),
                   Text('同步：$_syncText'),
+                  for (final m in _versionMismatches)
+                    Container(
+                      margin: const EdgeInsets.only(top: 8),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.errorContainer,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(m.message),
+                    ),
                   for (final pending in _pendingRebuilds)
                     Container(
                       margin: const EdgeInsets.only(top: 8),
