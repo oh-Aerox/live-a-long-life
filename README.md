@@ -110,6 +110,8 @@ flutter test                                                           # 运行�
 
 **运行 Mac 端**：运行 `./scripts/mac-build.sh`，构建 release 版并启动。脚本只构建本机的 arm64，因为新版 Xcode 下 `flutter build macos --release` 打通用包时，架构校验会失败。
 
+**打 Mac 安装包**：运行 `./scripts/mac-dmg.sh`，产物在 `app/build/macos/dmg/`，打开后把"长命百岁"拖到"应用程序"即可。安装包只含 arm64，没有开发者证书签名和公证，在别的 Mac 上第一次打开要右键选"打开"，或在"系统设置 → 隐私与安全性"里点"仍要打开"。
+
 首次使用时，在 Mac 的"设置 → 手机连接"里显示二维码，用手机的"设置 → 连接电脑"扫码配对。
 
 **运行 Windows 端**：在 Windows 上 `cd app && flutter run -d windows`。打安装包需要 VS C++ 工具和 Inno Setup 6.5+，在 Git Bash 里运行 `./scripts/windows-package.sh`，产物在 `app/build/windows/installer/`；安装到当前用户目录，不需要管理员权限，覆盖安装和卸载都不动用户数据。已安装的版本在托盘里运行时，再启动（包括 `flutter run`）只会叫回已有窗口，调试前先从托盘退出。

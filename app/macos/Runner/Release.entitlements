@@ -8,5 +8,9 @@
 	<true/>
 	<key>com.apple.security.network.client</key>
 	<true/>
+	<!-- 没开沙盒时这项不放开任何权限，只为过 file_picker 弹窗前的检查：
+	     它要求声明这项，否则选文件夹直接失败、像点了取消（Markdown 导出选目录，D-52）。 -->
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
 </dict>
 </plist>
